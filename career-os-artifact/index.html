@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MY CAREER OS</title>
+<meta name="claude:search" content="A personal job-hunting workspace for Japanese university students graduating in 2029. You explore companies without fame bias, research industries, track applications on a kanban board, manage a calendar and tasks, compare companies, and ask Claude for sourced company research. Emerald and black app layout with a sidebar, dashboard cards, tables and simple bar charts. Also known as a career tracker, job application tracker or 就活管理アプリ.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;600;700;800&family=Schibsted+Grotesk:wght@400;600;700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="mnav" id="mnav"></div>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><div class="logo">CO</div><div><b>MY CAREER OS</b><small id="gy-label">2029年卒 就職活動</small></div></div>
+    <nav id="snav"></nav>
+    <div class="grow"></div>
+    <a class="nav" href="#settings" data-nav="settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>設定・データ管理</a>
+    <div class="mode" id="mode-label">接続中…</div>
+  </aside>
+  <div class="main">
+    <claude-header><span class="ttl" id="top-title">ダッシュボード</span></claude-header>
+    <div id="view"><div class="loading">読み込み中…</div></div>
+  </div>
+</div>
+<div class="ov" id="ov" hidden><div class="dlg" role="dialog" aria-modal="true" aria-labelledby="dlg-title"><div class="hd"><h2 id="dlg-title"></h2><button class="btn ghost sm" data-act="close-modal" aria-label="閉じる">✕</button></div><div id="dlg-body"></div></div></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="industries.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
