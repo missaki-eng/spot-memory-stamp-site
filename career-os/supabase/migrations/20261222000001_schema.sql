@@ -2,12 +2,13 @@
 -- 個人専用アプリ: すべてのユーザーデータに owner_id を持たせ、RLS で本人のみ読み書き可能にする。
 -- 業界マスタ (industries) のみ認証済みユーザーが読み取り専用で参照する。
 
-create extension if not exists pgcrypto;
-create extension if not exists pg_trgm;
+create schema if not exists extensions;
+create extension if not exists pgcrypto with schema extensions;
+create extension if not exists pg_trgm with schema extensions;
 
 -- updated_at 自動更新
 create or replace function public.set_updated_at() returns trigger
-language plpgsql as $$
+language plpgsql set search_path = '' as $$
 begin
   new.updated_at = now();
   return new;
@@ -15,7 +16,7 @@ end $$;
 
 -- 企業名の正規化 (重複判定用)
 create or replace function public.company_name_key(n text) returns text
-language sql immutable as $$
+language sql immutable set search_path = '' as $$
   select lower(regexp_replace(
     translate(coalesce(n, ''), '（）＆　', '()& '),
     '(株式会社|有限会社|合同会社|合資会社|合名会社|\(株\)|\(有\)|㈱|㈲|\s)', '', 'g'))
@@ -75,7 +76,7 @@ create unique index if not exists companies_owner_cn_uniq
 create unique index if not exists companies_owner_namekey_uniq
   on public.companies(owner_id, name_key) where corporate_number is null;
 create index if not exists companies_owner_idx on public.companies(owner_id);
-create index if not exists companies_name_trgm on public.companies using gin (name gin_trgm_ops);
+create index if not exists companies_name_trgm on public.companies using gin (name extensions.gin_trgm_ops);
 create index if not exists companies_pref_idx on public.companies(owner_id, prefecture);
 
 create table if not exists public.company_industries (
