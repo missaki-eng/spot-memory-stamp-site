@@ -18,3 +18,7 @@
 3. 環境変数: `SUPABASE_URL`, `SUPABASE_ANON_KEY` (必須。service_role は使わない)、
    任意で `APP_DEEPLINK_SCHEME`, `APP_STORE_URL`, `PLAY_STORE_URL`。
 4. ローカル起動: `npm start` / 公開: Render に `render.yaml` で接続。
+
+## MY CAREER OS（別アプリ）
+
+`career-os/` には就職活動管理アプリ「MY CAREER OS」（Next.js + Supabase）が入っています。スタンプラリーサイトとは独立しています。詳細は [career-os/README.md](career-os/README.md) を参照。
