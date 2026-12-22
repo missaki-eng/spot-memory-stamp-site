@@ -167,3 +167,4 @@ td.r,th.r{text-align:right}
 @media(max-width:800px){.hero{grid-template-columns:minmax(0,1fr)}}
 .loading{display:grid;place-items:center;min-height:60vh;color:var(--muted)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+.savest{font-size:13px;color:var(--muted);display:inline-flex;gap:8px;align-items:center}.savest[hidden]{display:none}.savest.bad{color:var(--red)}

@@ -97,14 +97,48 @@ function persistLocal() {
     catch { toast("ブラウザの保存領域がいっぱいで保存できませんでした"); }
   }, 300);
 }
+// 保存は同時に2件まで・失敗したら間隔をあけて最大5回まで再試行する。
+// 保存が終わるまでは、届いた読み込み結果より手元の内容を優先する（入力した内容が一瞬消えるのを防ぐ）。
+const pendingW = new Map(); // key -> {col,id,data}
+const failedW = new Map();  // key -> {col,id,data,err}
+let active = 0; const waiters = [];
+const slot = () => (active < 2 ? (active++, Promise.resolve()) : new Promise((r) => waiters.push(r)).then(() => { active++; }));
+const release = () => { active--; waiters.shift()?.(); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function saveStatus() {
+  const el = $("#save-status"); if (!el) return;
+  if (S.mode !== "cloud") { el.textContent = ""; el.hidden = true; return; }
+  el.hidden = !(pendingW.size || failedW.size);
+  el.className = "savest" + (failedW.size ? " bad" : "");
+  el.innerHTML = failedW.size ? `保存できなかった変更 ${failedW.size}件 <button class="btn sm" data-act="retry-writes">再試行</button>` : `保存中… ${pendingW.size}件`;
+}
+async function doWrite(key, col, id, data) {
+  let err;
+  for (let i = 0; i < 5; i++) {
+    await slot();
+    try {
+      if (data === null) await DB.doc(BASE + key).delete(); else await DB.doc(BASE + key).set(JSON.parse(JSON.stringify(data)));
+      release(); return null;
+    } catch (e) { release(); err = e; console.error("write failed", key, e); if (/not_granted|permission|forbidden|too_large|invalid/i.test(String(e?.code || "") + " " + String(e?.message || ""))) break; await sleep(800 * 2 ** i); }
+  }
+  return err || new Error("unknown");
+}
 function writeDoc(col, id, data) {
   if (S.mode !== "cloud") { persistLocal(); return Promise.resolve(); }
   const key = col + "/" + id;
+  pendingW.set(key, { col, id, data }); failedW.delete(key); saveStatus();
   const prev = queue.get(key) || Promise.resolve();
-  const p = prev.then(() => (data === null ? DB.doc(BASE + key).delete() : DB.doc(BASE + key).set(JSON.parse(JSON.stringify(data))))).catch((e) => { console.error(e); toast("保存に失敗しました: " + (e?.message || e)); });
+  const p = prev.then(async () => {
+    const cur = pendingW.get(key); if (!cur || cur.data !== data) return; // 新しい変更が後に控えていればそちらを書く
+    const err = await doWrite(key, col, id, data);
+    if (pendingW.get(key)?.data === data) pendingW.delete(key);
+    if (err) { failedW.set(key, { col, id, data, err }); toast("保存に失敗しました: " + (err?.message || err?.code || err)); }
+    saveStatus();
+  });
   queue.set(key, p);
   return p;
 }
+function retryWrites() { for (const { col, id, data } of [...failedW.values()]) writeDoc(col, id, data); }
 function save(col, obj) {
   const o = { ...obj, id: obj.id || uid(), updatedAt: nowIso() };
   if (!o.createdAt) o.createdAt = o.updatedAt;
@@ -118,10 +152,7 @@ async function bulkSave(col, list, onProgress) {
   let done = 0; const now = nowIso();
   for (const o of list) { o.id ||= uid(); o.createdAt ||= now; o.updatedAt = now; S[col].set(o.id, o); }
   if (S.mode !== "cloud") { persistLocal(); onProgress?.(list.length, list.length); scheduleRender(); return; }
-  const workers = Array.from({ length: 5 }, async () => {
-    while (list.length) { const o = list.shift(); await writeDoc(col, o.id, o); onProgress?.(++done); }
-  });
-  await Promise.all(workers);
+  await Promise.all(list.map((o) => writeDoc(col, o.id, o).then(() => onProgress?.(++done))));
   scheduleRender();
 }
 async function initStore() {
@@ -143,6 +174,7 @@ async function initStore() {
       DB.collection(BASE + c).onSnapshot((snap) => {
         const m = new Map();
         for (const d of snap.docs) { const v = d.data(); m.set(v.id || d.id, { ...v, id: v.id || d.id }); }
+        for (const w of [...pendingW.values(), ...failedW.values()]) if (w.col === c) { if (w.data === null) m.delete(w.id); else m.set(w.id, w.data); }
         S[c] = m;
         if (first) { first = false; if (--pending === 0) { S.ready = true; clearTimeout(failTimer); } }
         scheduleRender();
@@ -402,16 +434,25 @@ function modal(title, body, onSubmit, { ok = "保存", danger = false, wide = fa
 }
 const closeModal = () => { $("#ov").hidden = true; modalOnSubmit = null; };
 const confirmBox = (text, ok = "削除する") => new Promise((res) => { modal("確認", `<p>${esc(text)}</p>`, () => { res(true); return true; }, { ok, danger: true }); const prev = closeModal; $("#ov").addEventListener("click", function h(e) { if (e.target.closest('[data-act="close-modal"]') || e.target === $("#ov")) { res(false); $("#ov").removeEventListener("click", h); } }); void prev; });
-document.addEventListener("submit", async (e) => {
-  if (e.target.id === "mform") {
-    e.preventDefault(); if (!modalOnSubmit) return;
-    const fd = Object.fromEntries(new FormData(e.target)); const btn = e.target.querySelector("[type=submit]"); btn.disabled = true;
-    try { const r = await modalOnSubmit(fd, e.target); if (r !== false) closeModal(); } catch (er) { toast(er.message || String(er)); } finally { btn.disabled = false; }
+// claude.ai の表示枠ではフォーム送信（submit）が届かないことがあるため、
+// 保存ボタンのクリックと Enter キーを直接処理する。
+let submitting = false;
+async function handleForm(form) {
+  if (!form || submitting) return;
+  if (!form.checkValidity()) { form.reportValidity(); return; }
+  if (form.id === "mform") {
+    if (!modalOnSubmit) return;
+    submitting = true; const fd = Object.fromEntries(new FormData(form)); const btn = form.querySelector("[type=submit]"); if (btn) btn.disabled = true;
+    try { const r = await modalOnSubmit(fd, form); if (r !== false) closeModal(); } catch (er) { toast(er.message || String(er)); } finally { submitting = false; if (btn) btn.disabled = false; }
     return;
   }
-  const f = e.target.dataset.form; if (!f) return;
-  e.preventDefault(); FORMS[f]?.(Object.fromEntries(new FormData(e.target)), e.target);
-});
+  const f = form.dataset.form; if (!f || !FORMS[f]) return;
+  submitting = true;
+  try { await FORMS[f](Object.fromEntries(new FormData(form)), form); } catch (er) { toast(er.message || String(er)); } finally { submitting = false; }
+}
+document.addEventListener("submit", (e) => { e.preventDefault(); handleForm(e.target); });
+document.addEventListener("click", (e) => { const b = e.target.closest('button[type="submit"]:not([data-act]),button:not([type]):not([data-act])'); if (!b || !b.form) return; e.preventDefault(); handleForm(b.form); }, true);
+document.addEventListener("keydown", (e) => { const t = e.target; if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || !t.form || t.tagName !== "INPUT" || /checkbox|radio|file|button|submit/.test(t.type)) return; e.preventDefault(); handleForm(t.form); }, true);
 $("#ov").addEventListener("click", (e) => { if (e.target === $("#ov")) closeModal(); });
 addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#ov").hidden) closeModal(); });
 
@@ -1033,6 +1074,7 @@ async function updateResearchItem(cid, rid, i, fn) {
 }
 const ACT = {
   "close-modal": () => closeModal(),
+  "retry-writes": () => retryWrites(),
   page: (d) => { ui[d.key].page = Math.max(0, (ui[d.key].page || 0) + Number(d.d)); render(); scrollTo(0, 0); },
   fav: async (d) => { const c = company(d.id); await save("companies", { ...c, favorite: !c.favorite }); },
   "ex-mode": (d) => { ui.explore.mode = d.m; ui.explore.page = 0; render(); },
