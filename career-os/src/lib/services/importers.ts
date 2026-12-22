@@ -173,3 +173,52 @@ export async function runImport(p: ImportPreview, onProgress?: (done: number, to
   }
   return res;
 }
+
+/** 取込データの業界グループ名 (EDINET の業種ラベル → 推定業界 → 未分類) */
+function groupOf(p: ImportPreview, i: number): string {
+  const label = p.rows[i].industry_label?.trim();
+  if (label) return label;
+  const ind = p.industryByIndex[i];
+  return ind ? (INDUSTRY_MAP[ind]?.name ?? ind) : "未分類";
+}
+
+/** 企業名から決まる疑似乱数 (同じファイルなら毎回同じ順番 → 上限を増やして再取込すると続きが追加される) */
+function stableHash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+export interface IndustryGroupCount { group: string; total: number; selected: number }
+
+/**
+ * 業界ごとの件数をそろえる。各業界から最大 perGroup 社を選ぶ。
+ * 選び方は企業名ハッシュ順 (規模・知名度・五十音に依存しない) で、少ない業界はすべて残す。
+ */
+export function balanceByIndustry(p: ImportPreview, perGroup: number): { preview: ImportPreview; groups: IndustryGroupCount[] } {
+  const byGroup = new Map<string, number[]>();
+  p.rows.forEach((_, i) => {
+    const g = groupOf(p, i);
+    (byGroup.get(g) ?? byGroup.set(g, []).get(g)!).push(i);
+  });
+  const keep: number[] = [];
+  const groups: IndustryGroupCount[] = [];
+  for (const [group, idx] of byGroup) {
+    const picked = [...idx].sort((a, b) => stableHash(p.rows[a].name ?? "") - stableHash(p.rows[b].name ?? "")).slice(0, perGroup);
+    keep.push(...picked);
+    groups.push({ group, total: idx.length, selected: picked.length });
+  }
+  keep.sort((a, b) => a - b);
+  groups.sort((a, b) => b.total - a.total);
+  return {
+    preview: { ...p, rows: keep.map((i) => p.rows[i]), industryByIndex: keep.map((i) => p.industryByIndex[i]) },
+    groups,
+  };
+}
+
+/** 業界ごとの件数 (偏りの確認用) */
+export function industryCounts(p: ImportPreview): IndustryGroupCount[] {
+  const m = new Map<string, number>();
+  p.rows.forEach((_, i) => m.set(groupOf(p, i), (m.get(groupOf(p, i)) ?? 0) + 1));
+  return [...m].map(([group, total]) => ({ group, total, selected: total })).sort((a, b) => b.total - a.total);
+}

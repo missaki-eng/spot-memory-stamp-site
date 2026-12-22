@@ -1,12 +1,12 @@
 "use client";
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { CheckCircle2, XCircle, Upload, Download, Database, FlaskConical, Trash2, FileSpreadsheet } from "lucide-react";
 import { useSession } from "@/components/providers";
 import { Badge, Button, Card, CardHeader, Checkbox, ErrorBox, Field, Notice, PageHeader, Select, useToast } from "@/components/ui";
 import { useQuery } from "@/lib/hooks";
 import { getRepo } from "@/lib/repo";
 import { readTextAuto } from "@/lib/csv";
-import { GENERIC_TEMPLATE, parseEdinetCodeList, parseGenericCsv, runImport, type ImportPreview, type ImportResult } from "@/lib/services/importers";
+import { balanceByIndustry, GENERIC_TEMPLATE, industryCounts, parseEdinetCodeList, parseGenericCsv, runImport, type ImportPreview, type ImportResult } from "@/lib/services/importers";
 import { exportAll, importBackup, downloadJson, downloadBlob, type BackupFile } from "@/lib/services/backup";
 import { seedSampleData, clearSampleData } from "@/lib/services/sample";
 import { industryName } from "@/lib/industries-data";
@@ -86,6 +86,13 @@ function ImportCard() {
   const [kind, setKind] = useState<"edinet" | "generic">("edinet");
   const [listedOnly, setListedOnly] = useState(false);
   const [preview, setPreview] = useState<ImportPreview | null>(null);
+  const [balance, setBalance] = useState(true);
+  const [perGroup, setPerGroup] = useState(100);
+  const balanced = useMemo(() => {
+    if (!preview) return null;
+    return balance ? balanceByIndustry(preview, perGroup) : { preview, groups: industryCounts(preview) };
+  }, [preview, balance, perGroup]);
+  const target = balanced?.preview ?? null;
   const [fileName, setFileName] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [progress, setProgress] = useState<[number, number] | null>(null);
@@ -105,9 +112,9 @@ function ImportCard() {
     setText(t); parse(t);
   };
   const run = async () => {
-    if (!preview) return;
-    setProgress([0, preview.rows.length]);
-    try { setResult(await runImport(preview, (d, t) => setProgress([d, t]))); setPreview(null); setText(null); if (input.current) input.current.value = ""; }
+    if (!target) return;
+    setProgress([0, target.rows.length]);
+    try { setResult(await runImport(target, (d, t) => setProgress([d, t]))); setPreview(null); setText(null); if (input.current) input.current.value = ""; }
     catch (e) { setErr(e instanceof Error ? e.message : String(e)); }
     finally { setProgress(null); }
   };
@@ -142,24 +149,63 @@ function ImportCard() {
           <input ref={input} type="file" accept=".csv,text/csv" className="block text-[13px] file:mr-3 file:rounded-md file:border file:border-line file:bg-white file:px-3 file:py-1.5 file:text-[13px] hover:file:bg-navy-50" aria-label="CSVファイル" onChange={(e) => onFile(e.target.files?.[0])} />
         </div>
         <ErrorBox error={err} />
-        {preview && (
-          <div className="space-y-2 rounded-md border border-line p-3">
-            <p><span className="font-semibold">{fileName}</span>: 取込対象 <span className="tabular font-semibold">{preview.rows.length.toLocaleString()}</span> 件
-              {preview.skippedInvalid > 0 && <span className="text-muted">（対象外・不正 {preview.skippedInvalid.toLocaleString()} 件を除外）</span>}</p>
-            <div className="max-h-56 overflow-auto">
-              <table className="w-full text-xs">
-                <thead className="sticky top-0 bg-white text-muted"><tr><th className="py-1 text-left font-medium">企業名</th><th className="py-1 text-left font-medium">業界</th><th className="py-1 text-left font-medium">所在地</th><th className="py-1 text-left font-medium">法人番号</th></tr></thead>
+        {preview && target && balanced && (
+          <div className="space-y-3 rounded-md border border-line p-3">
+            <p><span className="font-semibold">{fileName}</span>: ファイル内 {preview.rows.length.toLocaleString()} 件
+              {preview.skippedInvalid > 0 && <span className="text-muted">（対象外・不正 {preview.skippedInvalid.toLocaleString()} 件を除外済み）</span>}
+              → 取込対象 <span className="tabular font-semibold">{target.rows.length.toLocaleString()}</span> 件</p>
+
+            <div className="rounded-md bg-slate-50 p-3">
+              <Checkbox label="業界ごとの件数をそろえる（特定の業界に偏らないようにする）" checked={balance} onChange={setBalance} />
+              {balance && (
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted">
+                  <span>各業界から最大</span>
+                  <div className="w-28">
+                    <Select className="h-8" value={perGroup} onChange={(e) => setPerGroup(Number(e.target.value))} aria-label="業界ごとの上限件数">
+                      {[20, 50, 100, 200, 500].map((n) => <option key={n} value={n}>{n}社</option>)}
+                    </Select>
+                  </div>
+                  <span className="basis-full">企業名のハッシュ順（規模・知名度・五十音に関係しない順）で選びます。件数の少ない業界はすべて取り込みます。上限を増やして同じファイルを再度取り込むと、続きが追加されます。</span>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="mb-1 text-xs font-semibold text-muted">業界別の件数（{balanced.groups.length}業界）</div>
+              <div className="max-h-64 overflow-auto">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 bg-white text-muted"><tr><th className="py-1 text-left font-medium">業界</th><th className="py-1 text-right font-medium">ファイル内</th><th className="py-1 text-right font-medium">取込</th><th className="w-1/3 py-1 pl-3 text-left font-medium" aria-hidden></th></tr></thead>
+                  <tbody className="tabular divide-y divide-line">
+                    {balanced.groups.map((g) => {
+                      const max = Math.max(...balanced.groups.map((x) => x.selected), 1);
+                      return (
+                        <tr key={g.group}>
+                          <td className="py-1">{g.group}</td>
+                          <td className="py-1 text-right text-muted">{g.total.toLocaleString()}</td>
+                          <td className="py-1 text-right font-medium">{g.selected.toLocaleString()}</td>
+                          <td className="py-1 pl-3"><div className="h-2 rounded-r bg-navy-600" style={{ width: `${(g.selected / max) * 100}%` }} /></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <details>
+              <summary className="cursor-pointer text-xs text-muted">取込対象の先頭20件を見る</summary>
+              <table className="mt-1 w-full text-xs">
+                <thead className="text-muted"><tr><th className="py-1 text-left font-medium">企業名</th><th className="py-1 text-left font-medium">業界</th><th className="py-1 text-left font-medium">所在地</th><th className="py-1 text-left font-medium">法人番号</th></tr></thead>
                 <tbody className="divide-y divide-line">
-                  {preview.rows.slice(0, 20).map((r, i) => (
-                    <tr key={i}><td className="py-1">{r.name}</td><td className="py-1">{preview.industryByIndex[i] ? industryName(preview.industryByIndex[i]!) : <span className="text-muted">{r.industry_label ?? "未分類"}</span>}</td><td className="py-1">{r.prefecture ?? "—"}</td><td className="tabular py-1">{r.corporate_number ?? "—"}</td></tr>
+                  {target.rows.slice(0, 20).map((r, i) => (
+                    <tr key={i}><td className="py-1">{r.name}</td><td className="py-1">{target.industryByIndex[i] ? industryName(target.industryByIndex[i]!) : <span className="text-muted">{r.industry_label ?? "未分類"}</span>}</td><td className="py-1">{r.prefecture ?? "—"}</td><td className="tabular py-1">{r.corporate_number ?? "—"}</td></tr>
                   ))}
                 </tbody>
               </table>
-            </div>
-            {preview.rows.length > 20 && <p className="text-xs text-muted">先頭20件を表示しています</p>}
-            <p className="text-xs text-muted">既に登録済みの企業（法人番号または企業名が一致）は重複としてスキップします。採用状況は「採用情報未確認」として扱われます。</p>
+            </details>
+            <p className="text-xs text-muted">既に登録済みの企業（法人番号または企業名が一致）は重複としてスキップします。採用状況は「採用情報未確認」として扱われます。EDINET コードリストは有価証券報告書などの提出会社の一覧のため、病院・学校・官公庁や小規模企業はほとんど含まれません。</p>
             <div className="flex items-center gap-3">
-              <Button variant="primary" icon={<Upload className="size-4" />} loading={Boolean(progress)} onClick={run} disabled={!preview.rows.length}>取り込む</Button>
+              <Button variant="primary" icon={<Upload className="size-4" />} loading={Boolean(progress)} onClick={run} disabled={!target.rows.length}>{target.rows.length.toLocaleString()}件を取り込む</Button>
               {progress && <span className="tabular text-xs text-muted">{progress[0].toLocaleString()} / {progress[1].toLocaleString()}</span>}
             </div>
           </div>
