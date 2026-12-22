@@ -247,6 +247,7 @@ const KIND = {
   recruitment: ["採用情報", "指定年度の募集状況・職種・初任給・締切・選考フロー", Object.keys(FACT_KEYS).filter((k) => k.startsWith("recruitment.") || k === "company.recruit_url")],
   financial: ["財務情報", "売上・利益・平均年収など（年度と出典つき）", Object.keys(FACT_KEYS).filter((k) => k.startsWith("financial.") || k === "company.employees" || k === "company.capital")],
   news: ["最新ニュース", "直近のニュースと採用状況の更新", ["news.latest", "recruitment.status", "analysis.outlook"]],
+  fill: ["空欄の補完", "まだ登録されていない項目だけを調べ、出典のある値を空欄に入れる", []],
 };
 async function askJson(prompt, { web = true, tier = "default" } = {}) {
   const sample = await getSample();
@@ -265,8 +266,20 @@ function finalizeFacts(facts) {
   if (down) warnings.push(`出典URLのない ${down} 件を「AI分析（未確認）」として扱いました`);
   return { items: out, warnings };
 }
-async function runResearch(c, kind) {
-  const [label, steps, keys] = KIND[kind];
+// 空欄の項目（AI調査で埋められるもの）を列挙する。既に値がある項目は含めない。
+const EMPTY = (v) => v == null || v === "" || v === "unknown" || (Array.isArray(v) && !v.length);
+const C_FIELD = { website: "website", recruit_url: "recruitUrl", corporate_number: "cn", address: "address", founded: "founded", representative: "rep", business_summary: "summary", employees: "employees", capital: "capital", industry: "industries", listing_status: "listing", business_type: "biz", capital_type: "capType" };
+const R_FIELD = { status: "status", starting_salary: "salary", annual_holidays: "holidays", job_types: "jobs", work_locations: "locations", deadline: "deadline", benefits: "benefits", entry_url: "entryUrl", selection_flow: "flow" };
+function isBlank(c, key) {
+  const [g, f] = key.split(".");
+  if (g === "company") { const m = C_FIELD[f]; if (!m) return false; return m === "listing" ? EMPTY(c.listing) || c.listing === "listed_other" : EMPTY(c[m]); }
+  if (g === "recruitment") { const m = R_FIELD[f]; return Boolean(m) && EMPTY((c.recruitment?.[GY()] || {})[m]); }
+  if (g === "financial") { const fin = latestFin(c); const k = { revenue: "revenue", operating_income: "op", net_income: "net", average_salary: "avgSalary", average_age: "avgAge" }[f]; return Boolean(k) && (!fin || fin[k] == null); }
+  return false;
+}
+const missingKeys = (c) => Object.keys(FACT_KEYS).filter((k) => isBlank(c, k));
+async function runResearch(c, kind, keysOverride) {
+  const [label, steps, defKeys] = KIND[kind]; const keys = keysOverride || defKeys;
   const gy = GY();
   const prompt = `あなたは日本企業の新卒就職活動向けリサーチャーです。Web検索で一次情報を優先して調べ、JSONで返してください。
 調査対象: ${c.name}${c.cn ? `（法人番号 ${c.cn}）` : ""}${c.website ? ` 公式サイト登録値: ${c.website}` : ""}${c.address ? ` 所在地登録値: ${c.address}` : ""}
@@ -664,10 +677,21 @@ function vIndustry(id) {
 }
 
 /* ───────── views: companies ───────── */
-function vCompanies() {
+function dbList() {
   const d = ui.db; const q = d.q.trim().toLowerCase();
-  let list = companies().filter((c) => (!q || [c.name, c.kana, c.industryLabel].join(" ").toLowerCase().includes(q)) && (!d.fav || c.favorite) && (!d.origin || c.origin === d.origin));
-  list.sort((a, b) => (d.sort === "name" ? a.name.localeCompare(b.name, "ja") : String(b.updatedAt).localeCompare(String(a.updatedAt))));
+  const list = companies().filter((c) => (!q || [c.name, c.kana, c.industryLabel].join(" ").toLowerCase().includes(q)) && (!d.fav || c.favorite) && (!d.origin || c.origin === d.origin));
+  return list.sort((a, b) => (d.sort === "name" ? a.name.localeCompare(b.name, "ja") : String(b.updatedAt).localeCompare(String(a.updatedAt))));
+}
+function bulkCard() {
+  const d = ui.db, b = ui.bulk; const n = bulkTargets().length; const scope = d.fillScope || "sel";
+  return `<div class="card" style="margin-bottom:12px"><div class="bd stack"><div class="row between"><div><b>空欄をClaudeで埋める</b><div class="xs muted">空欄の項目だけを Claude が Web 検索で調べ、出典URLのある値だけを入れます。入力済みの値は変えません。1社 1〜3分ほどかかり、あなたの Claude の利用枠を使います。</div></div>
+   ${b?.running ? `<div class="row"><span class="small">${b.done} / ${b.total}社 ・ ${esc(b.current || "")} を調査中…</span><button class="btn sm" data-act="bulk-stop">${b.stop ? "停止します…" : "停止"}</button></div>`
+   : `<div class="row"><select data-act="fill-scope" aria-label="対象" style="width:auto"><option value="sel"${scope === "sel" ? " selected" : ""}>選択した企業（${d.sel.size}社）</option><option value="tracked"${scope === "tracked" ? " selected" : ""}>お気に入り・選考中の企業</option><option value="list"${scope === "list" ? " selected" : ""}>いま表示中の一覧（先頭50社）</option></select><button class="btn pri sm" data-act="bulk-fill" ${n ? "" : "disabled"}>${n}社の空欄を埋める</button></div>`}</div>
+   ${b?.log?.length ? `<ul class="list small" style="max-height:180px;overflow:auto">${b.log.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}</div></div>`;
+}
+function vCompanies() {
+  const d = ui.db;
+  const list = dbList();
   const per = 50, p = Math.min(d.page, Math.max(0, Math.ceil(list.length / per) - 1)), slice = list.slice(p * per, p * per + per);
   return page("企業データベース", `登録済み ${companies().length.toLocaleString()}社。重複は法人番号（なければ企業名）で防止しています。`, `<a class="btn" href="#settings">一括取込</a><button class="btn pri" data-act="new-company">企業を追加</button>`, `
   <div class="card" style="margin-bottom:12px"><div class="bd row"><input type="search" id="db-q" data-act="db-q" value="${esc(d.q)}" placeholder="企業名・業種で絞り込み" aria-label="絞り込み" style="flex:1;min-width:200px">
@@ -675,7 +699,8 @@ function vCompanies() {
   <select data-act="db-sort" aria-label="並び順" style="width:auto"><option value="updated">更新日順</option><option value="name"${d.sort === "name" ? " selected" : ""}>名前順</option></select>
   <label class="ck"><input type="checkbox" data-act="db-fav" ${d.fav ? "checked" : ""}>お気に入りのみ</label>
   ${d.sel.size ? `<button class="btn danger sm" data-act="db-bulk-del">選択した${d.sel.size}社を削除</button>` : ""}</div></div>
-  ${list.length ? `<div class="card"><table class="stack"><thead><tr><th style="width:36px"><span class="xs">選択</span></th><th>企業名</th><th>業界</th><th>所在地</th><th>規模</th><th>${GY()}卒採用</th><th>選考</th></tr></thead><tbody>
+  ${bulkCard()}
+  ${list.length ? `<div class="card"><table class="stack"><thead><tr><th style="width:36px"><input type="checkbox" data-act="db-sel-page" ${slice.length && slice.every((c) => d.sel.has(c.id)) ? "checked" : ""} aria-label="このページの企業をすべて選択" style="width:18px;height:18px"></th><th>企業名</th><th>業界</th><th>所在地</th><th>規模</th><th>${GY()}卒採用</th><th>選考</th></tr></thead><tbody>
   ${slice.map((c) => `<tr><td data-l="選択"><input type="checkbox" data-act="db-sel" data-id="${esc(c.id)}" ${d.sel.has(c.id) ? "checked" : ""} aria-label="${esc(c.name)}を選択" style="width:18px;height:18px"></td><td><a href="#company-${esc(c.id)}"><b>${esc(c.name)}</b></a> ${c.favorite ? "★" : ""} ${sampleTag(c)}</td><td>${esc((c.industries || []).map(indName).join("・") || c.industryLabel || "")}</td><td>${esc(c.pref || "")}</td><td>${SIZE_S[c.size || sizeOf(c.employees)]}</td><td>${recBadge(c)}</td><td>${c.app?.status ? esc(statusMap()[c.app.status]?.label || c.app.status) : ""}</td></tr>`).join("")}
   </tbody></table></div>
   <div class="row" style="justify-content:center;margin-top:14px">${p > 0 ? `<button class="btn" data-act="page" data-key="db" data-d="-1">前へ</button>` : ""}<span class="small muted">${p + 1} / ${Math.max(1, Math.ceil(list.length / per))}</span>${(p + 1) * per < list.length ? `<button class="btn" data-act="page" data-key="db" data-d="1">次へ</button>` : ""}</div>` : `<div class="card"><div class="empty">${companies().length ? "条件に合う企業はありません" : "まだ企業がありません。「企業を追加」または「一括取込」から始めましょう。"}</div></div>`}`);
@@ -721,7 +746,7 @@ function vCompany(id) {
   const T = { basic: tBasic, business: tBusiness, industry: tIndustry, financial: tFinancial, recruit: tRecruit, work: tWork, selection: tSelection, ai: tAi };
   return [c.name, `<div class="page"><a class="small" href="#companies">← 企業データベース</a>
    <div class="card" style="margin:10px 0 16px"><div class="bd row between" style="align-items:flex-start"><div class="row" style="flex-wrap:nowrap;align-items:flex-start">${av(c)}<div><h1 style="font-size:clamp(22px,3vw,30px)">${esc(c.name)}</h1><div class="row" style="margin-top:6px">${recBadge(c)}${c.app?.status ? badge(sm[c.app.status]?.label || c.app.status, "b-vi") : ""}${sampleTag(c)}</div><div class="xs muted" style="margin-top:4px">データ元: ${esc(ORIGIN[c.origin] || "手動登録")}${c.lastResearchedAt ? ` ・ AI調査 ${esc(c.lastResearchedAt.slice(0, 10))}` : ""}</div></div></div>
-   <div class="row"><button class="btn sm" data-act="fav" data-id="${esc(id)}" aria-pressed="${c.favorite ? "true" : "false"}">${c.favorite ? "★ お気に入り" : "☆ お気に入り"}</button>${c.app?.status ? "" : `<button class="btn sm" data-act="entry" data-id="${esc(id)}">選考管理に追加</button>`}<button class="btn sm" data-act="cmp-toggle" data-id="${esc(id)}">${inCmp ? "比較から外す" : "比較に追加"}</button><button class="btn sm" data-act="edit-company" data-id="${esc(id)}">編集</button><button class="btn sm danger" data-act="del-company" data-id="${esc(id)}">削除</button></div></div></div>
+   <div class="row"><button class="btn sm" data-act="fav" data-id="${esc(id)}" aria-pressed="${c.favorite ? "true" : "false"}">${c.favorite ? "★ お気に入り" : "☆ お気に入り"}</button>${c.app?.status ? "" : `<button class="btn sm" data-act="entry" data-id="${esc(id)}">選考管理に追加</button>`}<button class="btn sm" data-act="cmp-toggle" data-id="${esc(id)}">${inCmp ? "比較から外す" : "比較に追加"}</button><button class="btn sm pri" data-act="fill-blanks" data-id="${esc(id)}" ${ui.busy["r-" + id] ? "disabled" : ""} title="空欄の項目だけを Claude が出典付きで調べて入れます">${ui.busy["r-" + id] === "fill" ? "空欄を調査中…（1〜3分）" : `空欄をClaudeで埋める（${missingKeys(c).length}項目）`}</button><button class="btn sm" data-act="edit-company" data-id="${esc(id)}">編集</button><button class="btn sm danger" data-act="del-company" data-id="${esc(id)}">削除</button></div></div></div>
    <div class="tabs" role="tablist">${CTABS.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? "on" : ""}" data-act="ctab" data-t="${k}">${l}</button>`).join("")}</div>
    ${T[tab](c)}</div>`];
 }
@@ -822,7 +847,7 @@ function tAi(c) {
   const list = c.research || []; const selR = list.find((r) => r.id === ui.ai.rsel) || list[0];
   const busy = ui.busy["r-" + c.id];
   return `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Claude による企業リサーチ</h2><p>Web検索で公式情報を優先して調べます。結果はすべて「未確認」から始まり、反映するまで企業情報は変わりません。</p></div></div><div class="bd grid g4">
-   ${Object.entries(KIND).map(([k, [l, d]]) => `<div class="kpi" style="display:flex;flex-direction:column;gap:8px"><b>${l}</b><span class="xs muted" style="flex:1">${d}</span><button class="btn ${k === "full" ? "pri" : ""} sm" data-act="research" data-id="${esc(c.id)}" data-k="${k}" ${busy ? "disabled" : ""}>${busy === k ? "調査中…（1〜3分）" : "実行"}</button></div>`).join("")}</div></div>
+   ${Object.entries(KIND).filter(([k]) => k !== "fill").map(([k, [l, d]]) => `<div class="kpi" style="display:flex;flex-direction:column;gap:8px"><b>${l}</b><span class="xs muted" style="flex:1">${d}</span><button class="btn ${k === "full" ? "pri" : ""} sm" data-act="research" data-id="${esc(c.id)}" data-k="${k}" ${busy ? "disabled" : ""}>${busy === k ? "調査中…（1〜3分）" : "実行"}</button></div>`).join("")}</div></div>
    ${selR ? `<div class="card"><div class="hd"><div><h2>${esc(KIND[selR.kind]?.[0] || "調査")}の結果</h2><p>実行日時 ${esc(selR.at.replace("T", " ").slice(0, 16))}</p></div><div class="row">${list.length > 1 ? `<select data-act="rsel" aria-label="調査履歴" style="width:auto">${list.map((r) => `<option value="${esc(r.id)}"${r.id === selR.id ? " selected" : ""}>${esc(r.at.slice(0, 10))} ${esc(KIND[r.kind]?.[0] || "")}</option>`).join("")}</select>` : ""}<button class="btn sm" data-act="ri-apply-empty" data-id="${esc(c.id)}" data-r="${esc(selR.id)}">未設定の項目に一括反映</button></div></div><div class="bd">${researchItems(c, selR)}</div></div>
    <p class="xs muted">AIの調査結果は推測を含む可能性があります。「事実情報」も出典で確認するまでは未確認として扱い、「AIによる分析」は判断材料の一つとしてご利用ください。</p>` : `<div class="card"><div class="empty">まだ調査していません</div></div>`}`;
 }
@@ -1142,6 +1167,46 @@ async function unseed() {
 }
 
 /* ───────── actions ───────── */
+// 空欄を埋める：空欄の項目だけを Claude に調べさせ、出典URLのある事実だけを空欄に反映する（既存の値は上書きしない）
+async function fillBlanks(id) {
+  const c0 = company(id); if (!c0) return { filled: 0, found: 0, blank: 0 };
+  const keys = missingKeys(c0); if (!keys.length) return { filled: 0, found: 0, blank: 0 };
+  const r = await runResearch(c0, "fill", keys);
+  let c = structuredClone(company(id)); let filled = 0;
+  r.items.forEach((it, i) => {
+    if (!applicable(it) || !keys.includes(it.key) || !(isBlank(c, it.key) || it.key.startsWith("financial."))) return;
+    const o = applyItem(c, it); if (!o) return;
+    c = o; const rr = c.research.find((x) => x.id === r.id); if (rr) rr.items[i].applied = true; filled++;
+  });
+  if (filled) await save("companies", c);
+  return { filled, found: r.items.length, blank: keys.length, rid: r.id };
+}
+async function startFill(id) {
+  ui.busy["r-" + id] = "fill"; scheduleRender();
+  try {
+    const res = await fillBlanks(id);
+    if (!res.blank) toast("空欄の項目はありません");
+    else { ui.ai.rsel = res.rid; toast(`空欄 ${res.blank}項目のうち ${res.filled}項目を出典付きで埋めました${res.found > res.filled ? `（出典のない・形式の合わない ${res.found - res.filled}件はAI分析タブに未確認で保存）` : ""}`); }
+  } catch (e) { toast("失敗しました: " + e.message); }
+  finally { delete ui.busy["r-" + id]; scheduleRender(); }
+}
+async function runBulkFill(ids) {
+  const b = ui.bulk = { running: true, stop: false, total: ids.length, done: 0, filled: 0, log: [] }; render();
+  for (const id of ids) {
+    if (b.stop) break; const c = company(id); if (!c) { b.done++; continue; }
+    b.current = c.name; render();
+    try { const r = await fillBlanks(id); b.filled += r.filled; b.log.unshift(`${c.name}: ${r.blank ? `${r.filled} / ${r.blank}項目を埋めました` : "空欄なし"}`); }
+    catch (e) { b.log.unshift(`${c.name}: 失敗（${e.message}）`); if (/上限|許可|できません/.test(e.message)) { b.done++; break; } }
+    b.done++; b.log = b.log.slice(0, 30);
+  }
+  b.running = false; b.current = ""; b.log.unshift(`完了: ${b.done}社を処理し、合計 ${b.filled}項目を埋めました`); render();
+}
+function bulkTargets() {
+  const d = ui.db; const scope = d.fillScope || "sel";
+  if (scope === "sel") return [...d.sel].filter((id) => company(id));
+  if (scope === "tracked") return companies().filter((c) => c.favorite || c.app?.status).map((c) => c.id);
+  return dbList().slice(0, 50).map((c) => c.id);
+}
 async function startResearch(id, kind) {
   ui.busy["r-" + id] = kind; scheduleRender();
   try { const r = await runResearch(company(id), kind); ui.ai.rsel = r.id; ui.tab.company = "ai"; toast(`${KIND[kind][0]}が完了しました（${r.items.length}件・すべて未確認）`); }
@@ -1183,12 +1248,14 @@ const ACT = {
   "sev-edit": (d) => sevForm(company(d.id), company(d.id).app.events.find((e) => e.id === d.e)),
   "sev-del": async (d) => { const c = company(d.id); await save("companies", { ...c, app: { ...c.app, events: c.app.events.filter((e) => e.id !== d.e) } }); const l = [...S.events.values()].find((x) => x.selEventId === d.e); if (l) await remove("events", l.id); closeModal(); },
   research: (d) => startResearch(d.id, d.k),
+  "fill-blanks": (d) => startFill(d.id),
+  "bulk-fill": () => { const ids = bulkTargets(); if (!ids.length) return toast("対象の企業がありません"); runBulkFill(ids); },
+  "bulk-stop": () => { if (ui.bulk) ui.bulk.stop = true; render(); },
   "ri-verify": (d) => updateResearchItem(d.id, d.r, Number(d.i), (it) => { it.verified = !it.verified; }),
   "ri-apply": async (d) => { const c = company(d.id); const it = c.research.find((x) => x.id === d.r).items[Number(d.i)]; const o = applyItem(c, it); if (!o) return toast("この値は反映できませんでした（形式または年度が不足）"); o.research = o.research.map((r) => (r.id === d.r ? { ...r, items: r.items.map((x, j) => (j === Number(d.i) ? { ...x, applied: true } : x)) } : r)); await save("companies", o); toast("企業情報に反映しました"); },
   "ri-apply-empty": async (d) => {
     let c = structuredClone(company(d.id)); const r = c.research.find((x) => x.id === d.r); let n = 0;
-    const empty = (it) => { const [g, f] = it.key.split("."); if (g === "company") { const m = { website: "website", recruit_url: "recruitUrl", corporate_number: "cn", address: "address", founded: "founded", representative: "rep", business_summary: "summary", employees: "employees", capital: "capital", industry: "industries" }[f]; return m && (c[m] == null || c[m] === "" || (Array.isArray(c[m]) && !c[m].length) || ["listing", "biz", "capType"].includes(m)); } if (g === "recruitment") { const rec = c.recruitment?.[GY()] || {}; const m = { status: "status", starting_salary: "salary", annual_holidays: "holidays", job_types: "jobs", work_locations: "locations", deadline: "deadline", benefits: "benefits", entry_url: "entryUrl", selection_flow: "flow" }[f]; return m && (rec[m] == null || rec[m] === "unknown" || (Array.isArray(rec[m]) && !rec[m].length)); } return g === "financial"; };
-    r.items.forEach((it, i) => { if (applicable(it) && !it.applied && empty(it)) { const o = applyItem(c, it); if (o) { c = o; c.research.find((x) => x.id === d.r).items[i].applied = true; n++; } } });
+    r.items.forEach((it, i) => { if (applicable(it) && !it.applied && (isBlank(c, it.key) || it.key.startsWith("financial."))) { const o = applyItem(c, it); if (o) { c = o; c.research.find((x) => x.id === d.r).items[i].applied = true; n++; } } });
     await save("companies", c); toast(n ? `${n}件を反映しました` : "反映できる未設定の項目はありませんでした");
   },
   "ai-add": async (d) => { const x = ui.ai.discover.companies[Number(d.i)]; const o = await save("companies", { name: x.name, cn: x.cn, website: safeUrl(x.website), pref: x.pref || "", industries: x.industry && IMAP[x.industry] ? [x.industry] : [], summary: x.summary, origin: "ai_discovery", sources: (x.urls || []).map((u) => ({ url: u, type: "third_party", at: nowIso(), note: "AI企業探索で参照" })) }); toast("登録しました（情報は未確認です）"); void o; },
@@ -1262,6 +1329,8 @@ const CHANGE = {
   "ex-sample": (d, e) => { ui.exSample = e.target.checked; render(); },
   "set-gy": async (d, e) => { await saveSettings({ gradYear: Number(e.target.value) }); toast("卒業年度を変更しました"); },
   "imp-listed": (d, e) => { ui.imp.listedOnly = e.target.checked; if (ui.imp.text) loadImport(); else render(); },
+  "db-sel-page": (d, e) => { const d2 = ui.db; const list = dbList(); const p = Math.min(d2.page, Math.max(0, Math.ceil(list.length / 50) - 1)); for (const c of list.slice(p * 50, p * 50 + 50)) e.target.checked ? d2.sel.add(c.id) : d2.sel.delete(c.id); render(); },
+  "fill-scope": (d, e) => { ui.db.fillScope = e.target.value; render(); },
   "fill-min": (d, e) => { ui.fill.min = Number(e.target.value); render(); },
   "fill-per": (d, e) => { ui.fill.per = Number(e.target.value); render(); },
   "imp-bal": (d, e) => { ui.imp.balance = e.target.checked; render(); },
