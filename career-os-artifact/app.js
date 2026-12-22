@@ -65,7 +65,12 @@ const RESULT = { pending: "結果待ち", passed: "通過", failed: "不通過",
 const CALTYPE = { interview: ["面接", "#c62828"], briefing: ["説明会", "#1f5fa8"], es_deadline: ["ES締切", "#b26a00"], webtest: ["Webテスト", "#5b3cc4"], ob_visit: ["OB・OG訪問", "#00754b"], internship: ["インターン", "#0e7c86"], research: ["企業研究", "#55615b"], self_analysis: ["自己分析", "#8a4b9a"], other: ["その他", "#3d4a44"] };
 const PRIORITY = { high: ["高", "b-red"], medium: ["中", "b-am"], low: ["低", ""] };
 const PREFS = "北海道,青森県,岩手県,宮城県,秋田県,山形県,福島県,茨城県,栃木県,群馬県,埼玉県,千葉県,東京都,神奈川県,新潟県,富山県,石川県,福井県,山梨県,長野県,岐阜県,静岡県,愛知県,三重県,滋賀県,京都府,大阪府,兵庫県,奈良県,和歌山県,鳥取県,島根県,岡山県,広島県,山口県,徳島県,香川県,愛媛県,高知県,福岡県,佐賀県,長崎県,熊本県,大分県,宮崎県,鹿児島県,沖縄県".split(",");
-const prefOf = (addr) => PREFS.find((p) => String(addr || "").startsWith(p)) || PREFS.find((p) => String(addr || "").includes(p)) || "";
+const prefOf = (addr) => { const a = String(addr || "").trim(); return PREFS.find((p) => a.startsWith(p)) || Object.entries(window.CITY_PREF || {}).find(([c]) => a.startsWith(c))?.[1] || PREFS.find((p) => a.includes(p)) || ""; };
+// EDINET の提出者業種 + 社名 → 業界ID（industries.js の EDINET_RULES を上から順に適用）
+const edinetIndustry = (label, name) => {
+  for (const [l, pat, id] of window.EDINET_RULES || []) if ((l === "*" || l === label) && (!pat || new RegExp(pat).test(name))) return id;
+  return window.EDINET_MAP?.[label] || guessIndustry(label);
+};
 const ICON = {
   dashboard: '<rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/>',
   explore: '<circle cx="12" cy="12" r="9"/><path d="m16 8-2 6-6 2 2-6z"/>',
@@ -138,6 +143,23 @@ function writeDoc(col, id, data) {
   queue.set(key, p);
   return p;
 }
+// 束の中の企業のうち、まだ登録されていない（同じID・法人番号・企業名がない）ものだけを追加し、終わったら束を消す。
+let importing = false;
+async function processImports() {
+  if (importing || !S.companiesFromServer || !S.importDocs?.length || S.mode !== "cloud") return;
+  importing = true;
+  try {
+    for (const doc of S.importDocs) {
+      const list = Array.isArray(doc.data?.companies) ? doc.data.companies : [];
+      const add = list.filter((o) => o?.id && o.name && !S.companies.has(o.id) && !findCompany(o.name, o.cn));
+      if (add.length) { $("#mode-label").textContent = `公開データを取り込み中… ${add.length}社`; await bulkSave("companies", add); }
+      const failed = add.some((o) => failedW.has("companies/" + o.id));
+      if (!failed) await DB.doc(BASE + "import/" + doc.id).delete();
+      if (add.length) toast(`公開データ ${add.length}社を取り込みました${failed ? "（一部は再試行が必要です）" : ""}`);
+    }
+  } catch (e) { console.error(e); toast("取り込みに失敗しました: " + (e?.message || e)); }
+  finally { importing = false; S.importDocs = []; $("#mode-label").textContent = "保存先: あなたの Claude（どの端末でも同じデータ）"; scheduleRender(); }
+}
 function retryWrites() { for (const { col, id, data } of [...failedW.values()]) writeDoc(col, id, data); }
 function save(col, obj) {
   const o = { ...obj, id: obj.id || uid(), updatedAt: nowIso() };
@@ -176,10 +198,16 @@ async function initStore() {
         for (const d of snap.docs) { const v = d.data(); m.set(v.id || d.id, { ...v, id: v.id || d.id }); }
         for (const w of [...pendingW.values(), ...failedW.values()]) if (w.col === c) { if (w.data === null) m.delete(w.id); else m.set(w.id, w.data); }
         S[c] = m;
+        if (c === "companies" && !snap.metadata?.fromCache) { S.companiesFromServer = true; processImports(); }
         if (first) { first = false; if (--pending === 0) { S.ready = true; clearTimeout(failTimer); } }
         scheduleRender();
       }, (err) => { console.error(err); toast("読み込みエラー: " + (err?.message || err)); if (first) { first = false; if (--pending === 0) S.ready = true; } scheduleRender(); });
     }
+    // 取込待ちの束（Claude Code などから一括投入されたもの）を、企業1社ずつの文書に展開する
+    DB.collection(BASE + "import").onSnapshot((snap) => {
+      if (snap.metadata?.fromCache) return;
+      S.importDocs = snap.docs.map((d) => ({ id: d.id, data: d.data() })); processImports();
+    }, (err) => console.warn("import listener", err));
   } else {
     S.mode = "local";
     try { const raw = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); for (const c of COLS) S[c] = new Map((raw[c] || []).map((o) => [o.id, o])); } catch { /* 空で開始 */ }
@@ -961,6 +989,7 @@ function vSettings() {
    ${imp.rows ? importPreview(imp) : ""}
    ${imp.result ? `<div class="notice em">${esc(imp.result)}</div>` : ""}
   </div></div>
+  ${fillCard()}
   <div class="grid g2" style="margin-bottom:16px">
    <div class="card"><div class="hd"><div><h2>バックアップ</h2><p>全データを JSON で書き出し・復元。復元は追加のみで既存データは消しません。</p></div></div><div class="bd row"><button class="btn" data-act="backup">書き出す</button><label class="btn" style="cursor:pointer">復元する<input type="file" accept=".json,application/json" id="restore-file" hidden></label></div></div>
    <div class="card"><div class="hd"><div><h2>サンプルデータ</h2><p>操作を試すための架空データ。企業名に【サンプル】が付き、実データと区別されます。</p></div></div><div class="bd row"><span class="small muted">現在 ${nSample}社</span><button class="btn sm" data-act="seed" ${nSample ? "disabled" : ""}>追加する</button><button class="btn sm danger" data-act="unseed" ${nSample ? "" : "disabled"}>削除する</button></div></div>
@@ -968,9 +997,59 @@ function vSettings() {
   <div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>選考ステータス</h2><p>名前の変更・追加・削除ができます（削除したステータスの企業は「興味あり」に移ります）</p></div><button class="btn sm" data-act="st-add">追加</button></div><div class="bd"><ul class="list">${statuses().map((x, i) => `<li class="row" style="flex-wrap:nowrap"><input type="text" value="${esc(x.label)}" data-act="st-label" data-i="${i}" aria-label="ステータス名" style="flex:1"><select data-act="st-cat" data-i="${i}" aria-label="区分" style="width:auto">${Object.entries(CAT).map(([k, v]) => `<option value="${k}"${x.cat === k ? " selected" : ""}>${v}</option>`).join("")}</select><button class="btn ghost sm" data-act="st-del" data-i="${i}" aria-label="削除" ${statuses().length <= 2 ? "disabled" : ""}>✕</button></li>`).join("")}</ul></div></div>
   <div class="card"><div class="hd"><div><h2>すべてのデータを削除</h2><p>企業・選考・予定・タスク・設定をすべて削除します。元に戻せません。</p></div><button class="btn danger sm" data-act="wipe">削除する</button></div></div>`);
 }
+// 企業が少ない業界を、Claude の Web 検索で見つけた実在企業（出典付き）で補う
+const leafIndustries = () => IND.filter((i) => i.parent);
+function industryCountsLeaf() { const n = {}; for (const c of companies()) for (const i of c.industries || []) n[i] = (n[i] || 0) + 1; return n; }
+function fillCard() {
+  const f = ui.fill ||= { min: 10, per: 5 }; const cnt = industryCountsLeaf();
+  const thin = leafIndustries().filter((i) => (cnt[i.id] || 0) < f.min);
+  return `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>企業が少ない業界を補う（Claude）</h2><p>EDINET に載らない業界（病院・学校・団体など）や件数の少ない業界について、Claude が Web 検索で実在の企業・団体を探し、出典付きで追加します。</p></div></div><div class="bd stack">
+   <div class="row small">登録企業が <select data-act="fill-min" aria-label="しきい値" style="width:auto">${[3, 5, 10, 20, 30].map((n) => `<option value="${n}"${n === f.min ? " selected" : ""}>${n}社</option>`).join("")}</select> 未満の業界に、1業界あたり最大 <select data-act="fill-per" aria-label="追加数" style="width:auto">${[3, 5, 8, 10].map((n) => `<option value="${n}"${n === f.per ? " selected" : ""}>${n}社</option>`).join("")}</select> 追加</div>
+   ${thin.length ? `<div class="row">${thin.map((i) => `<span class="bd-">${esc(i.name)} ${cnt[i.id] || 0}</span>`).join("")}</div>` : `<div class="notice em">すべての業界に ${f.min}社以上あります。</div>`}
+   <div class="xs muted">知名度の高い企業に偏らないよう、中堅・中小・地方の企業を含めるよう指示します。出典URLのない候補は追加しません。追加した企業は「AI探索」として記録され、採用状況は「採用情報未確認」です。1業界につき30秒〜1分ほどかかり、あなたの Claude の利用枠を使います。</div>
+   ${f.log?.length ? `<ul class="list small">${f.log.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}
+   <div class="row">${f.running ? `<button class="btn" data-act="fill-stop">${f.stopping ? "停止します…" : "停止"}</button><span class="small muted">${esc(f.progress || "")}</span>` : `<button class="btn pri" data-act="fill-run" ${thin.length ? "" : "disabled"}>${thin.length}業界をClaudeで補う</button>`}</div>
+  </div></div>`;
+}
+async function runFill() {
+  const f = ui.fill; const cnt = industryCountsLeaf();
+  const thin = leafIndustries().filter((i) => (cnt[i.id] || 0) < f.min);
+  f.running = true; f.stopping = false; f.log = []; let added = 0;
+  for (let k = 0; k < thin.length && !f.stopping; k++) {
+    const ind = thin[k]; f.progress = `${k + 1} / ${thin.length}：${ind.name} を調査中…（追加 ${added}社）`; render();
+    const have = companies().filter((c) => (c.industries || []).includes(ind.id)).map((c) => c.name).slice(0, 60);
+    const need = Math.min(f.per, f.min - (cnt[ind.id] || 0));
+    try {
+      const r = await askJson(`あなたは日本の新卒就職活動向けの企業リサーチャーです。Web検索で、日本の「${ind.name}」（大分類: ${indName(ind.parent)}）に該当する実在の企業・法人・団体を最大${need}件挙げてください。
+業界の説明: ${ind.overview}
+条件:
+- 実在が確認できたものだけ。公式サイトや公的機関のページなど、実際に参照したページのURLを source_urls に必ず入れる。確認できなければ挙げない。
+- 知名度・規模の大きい組織に偏らず、中堅・中小・地方の組織も含める。地域もばらけさせる。
+- 新卒採用を行っている可能性がある組織を優先するが、採用状況は判断しない。
+- 次の組織は登録済みなので除く: ${have.join("、") || "なし"}
+- 架空の組織や推測の情報を作らない。不明な項目は空文字。
+返す JSON: {"companies": [{"name": "正式名称", "corporate_number": "13桁または空文字", "website": "https://...", "prefecture": "都道府県名", "summary": "事業内容1〜2文", "source_urls": ["https://..."]}]}`);
+      let n = 0;
+      for (const x of Array.isArray(r?.companies) ? r.companies : []) {
+        const urls = (x?.source_urls || []).filter(safeUrl); const name = String(x?.name || "").trim();
+        if (!name || !urls.length) continue;
+        const cn = /^\d{13}$/.test(x?.corporate_number || "") ? x.corporate_number : null;
+        const ex = findCompany(name, cn);
+        if (ex) { if (!(ex.industries || []).includes(ind.id)) await save("companies", { ...ex, industries: [...(ex.industries || []), ind.id].slice(0, 3) }); continue; }
+        await save("companies", { name, cn, website: safeUrl(x.website), pref: PREFS.includes(x.prefecture) ? x.prefecture : "", industries: [ind.id], summary: String(x.summary || ""), origin: "ai_discovery", sourceNote: "Claude が Web 検索で見つけた企業（情報は未確認。出典を確認してください）", sources: urls.map((u) => ({ url: u, type: "third_party", at: nowIso(), note: "Claudeによる業界補完で参照" })) });
+        n++; added++;
+      }
+      f.log.unshift(`${ind.name}: ${n}社を追加`);
+    } catch (e) {
+      f.log.unshift(`${ind.name}: 失敗（${e.message}）`);
+      if (/上限|rate|許可|できません/.test(e.message)) break;
+    }
+  }
+  f.running = false; f.progress = ""; f.log.unshift(`完了: 合計 ${added}社を追加しました（すべて未確認）`); render();
+}
 function importPreview(imp) {
   const { rows, inds, skipped } = imp; const per = imp.per || 100; const bal = imp.balance !== false;
-  const groups = new Map(); rows.forEach((r, i) => { const g = r.industryLabel || indName(inds[i]); (groups.get(g) || groups.set(g, []).get(g)).push(i); });
+  const groups = new Map(); rows.forEach((r, i) => { const g = inds[i] ? indName(inds[i]) : r.industryLabel || "未分類"; (groups.get(g) || groups.set(g, []).get(g)).push(i); });
   const pick = []; const gl = [];
   for (const [g, idx] of groups) { const ch = bal ? [...idx].sort((a, b) => hash32(rows[a].name) - hash32(rows[b].name)).slice(0, per) : idx; pick.push(...ch); gl.push([g, idx.length, ch.length]); }
   gl.sort((a, b) => b[1] - a[1]); imp.pick = pick; const max = Math.max(1, ...gl.map((x) => x[2]));
@@ -998,7 +1077,7 @@ async function readText(file) {
   const buf = await file.arrayBuffer();
   try { return new TextDecoder("utf-8", { fatal: true }).decode(buf).replace(/^\uFEFF/, ""); } catch { return new TextDecoder("shift_jis").decode(buf); }
 }
-const norm = (s) => String(s).replace(/[\s　]/g, "");
+const norm = (s) => String(s).normalize("NFKC").replace(/[\s　]/g, "");
 function parseImport(text, kind, listedOnly) {
   const rows = parseCsv(text);
   const must = kind === "edinet" ? ["EDINETコード", "提出者名"] : ["企業名"];
@@ -1008,11 +1087,11 @@ function parseImport(text, kind, listedOnly) {
   const out = [], inds = []; let skipped = 0; const today = ymd();
   for (const r of rows.slice(hi + 1)) {
     if (kind === "edinet") {
-      const name = r[col("提出者名")]?.trim(), kindV = r[col("提出者種別")]?.trim() || "", ind = r[col("提出者業種")]?.trim() || "", listed = (r[col("上場区分")] || "").trim() === "上場";
-      if (!name || !ind || !(kindV.startsWith("内国法人") || kindV.startsWith("外国法人")) || (listedOnly && !listed)) { skipped++; continue; }
+      const name = (r[col("提出者名")] || "").replace(/　/g, " ").replace(/\s+/g, " ").trim(), kindV = r[col("提出者種別")]?.trim() || "", ind = r[col("提出者業種")]?.trim() || "", listed = (r[col("上場区分")] || "").trim() === "上場";
+      if (!name || !ind || ind.includes("法人・組合") || !(kindV.startsWith("内国法人") || kindV.startsWith("外国法人")) || (listedOnly && !listed)) { skipped++; continue; }
       const cn = (r[col("提出者法人番号")] || "").replace(/\D/g, ""); const cap = Number((r[col("資本金")] || "").replace(/[^\d.]/g, "")); const addr = r[col("所在地")]?.trim() || "";
-      out.push({ name, kana: r[col("提出者名（ヨミ）")]?.trim() || "", cn: cn.length === 13 ? cn : null, edinet: r[col("EDINETコード")]?.trim(), address: addr, pref: prefOf(addr), capital: cap > 0 ? Math.round(cap * 1e6) : null, listing: listed ? "listed_other" : "unlisted", capType: kindV.startsWith("外国法人") ? "foreign" : "domestic", industryLabel: ind, origin: "edinet_csv", sourceNote: `EDINETコードリスト（金融庁）より取込 ${today}。資本金は百万円単位の公表値を換算。` });
-      inds.push(guessIndustry(ind));
+      out.push({ name, kana: r[col("提出者名（ヨミ）")]?.trim() || "", cn: cn.length === 13 ? cn : null, id: "edinet-" + (r[col("EDINETコード")] || "").trim(), edinet: r[col("EDINETコード")]?.trim(), address: addr, pref: prefOf(addr), capital: cap > 0 ? Math.round(cap * 1e6) : null, listing: listed ? "listed_other" : "unlisted", capType: kindV.startsWith("外国法人") ? "foreign" : "domestic", industryLabel: ind, origin: "edinet_csv", sourceNote: `EDINETコードリスト（金融庁）より取込 ${today}。資本金は百万円単位の公表値を換算。業界は提出者業種「${ind}」と社名から自動推定（違っていれば編集で直せます）。` });
+      inds.push(edinetIndustry(ind, name));
     } else {
       const g = (n) => (col(n) >= 0 ? r[col(n)]?.trim() || "" : "");
       const name = g("企業名"); if (!name) { skipped++; continue; }
@@ -1075,6 +1154,8 @@ async function updateResearchItem(cid, rid, i, fn) {
 const ACT = {
   "close-modal": () => closeModal(),
   "retry-writes": () => retryWrites(),
+  "fill-run": () => runFill(),
+  "fill-stop": () => { ui.fill.stopping = true; render(); },
   page: (d) => { ui[d.key].page = Math.max(0, (ui[d.key].page || 0) + Number(d.d)); render(); scrollTo(0, 0); },
   fav: async (d) => { const c = company(d.id); await save("companies", { ...c, favorite: !c.favorite }); },
   "ex-mode": (d) => { ui.explore.mode = d.m; ui.explore.page = 0; render(); },
@@ -1181,6 +1262,8 @@ const CHANGE = {
   "ex-sample": (d, e) => { ui.exSample = e.target.checked; render(); },
   "set-gy": async (d, e) => { await saveSettings({ gradYear: Number(e.target.value) }); toast("卒業年度を変更しました"); },
   "imp-listed": (d, e) => { ui.imp.listedOnly = e.target.checked; if (ui.imp.text) loadImport(); else render(); },
+  "fill-min": (d, e) => { ui.fill.min = Number(e.target.value); render(); },
+  "fill-per": (d, e) => { ui.fill.per = Number(e.target.value); render(); },
   "imp-bal": (d, e) => { ui.imp.balance = e.target.checked; render(); },
   "imp-per": (d, e) => { ui.imp.per = Number(e.target.value); render(); },
   "st-label": async (d, e) => { const sts = structuredClone(statuses()); sts[Number(d.i)].label = e.target.value.trim() || sts[Number(d.i)].label; await saveSettings({ statuses: sts }); },
