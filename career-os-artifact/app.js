@@ -379,7 +379,15 @@ function search(p) {
     updated: (a, b) => String(b.c.updatedAt).localeCompare(String(a.c.updatedAt)),
   }[s];
   out.sort(by);
+  if (s === "balanced") out = roundRobin(out);
   return out.map((h) => ({ ...h, reasons: reasons(h.c, p, s) }));
+}
+// 業界（大分類）ごとに日替わりシャッフルした列を、1社ずつ順番に取り出して並べる（企業数の多い業界が上位を占めないように）
+function roundRobin(hits) {
+  const g = new Map(); for (const h of hits) { const k = topOf((h.c.industries || [])[0] || "none"); (g.get(k) || g.set(k, []).get(k)).push(h); }
+  const lanes = [...g.values()].sort((a, b) => a[0].shuffle - b[0].shuffle); const out = [];
+  for (let i = 0; out.length < hits.length; i++) for (const l of lanes) if (l[i]) out.push(l[i]);
+  return out;
 }
 function reasons(c, p, sort) {
   const r = [], rec = recOf(c);
@@ -390,7 +398,7 @@ function reasons(c, p, sort) {
   if (p.rec?.length) r.push(`採用状況: ${recLabel(rec?.status || "unknown", GY())}`);
   if (c.favorite) r.push("お気に入り登録済み");
   if (!c.views) r.push("まだ詳細を見ていない企業");
-  if (sort === "balanced") r.push("並び順: 日替わりシャッフル（知名度・規模で順位付けしない）");
+  if (sort === "balanced") r.push("並び順: 業界を順番に回す日替わりシャッフル（知名度・規模・業界の企業数で順位付けしない）");
   return r.slice(0, 4);
 }
 
@@ -471,7 +479,7 @@ function modal(title, body, onSubmit, { ok = "保存", danger = false, wide = fa
   $("#dlg-body").innerHTML = `<form id="mform"><div class="bd">${body}</div><div class="ft"><button type="button" class="btn" data-act="close-modal">キャンセル</button>${onSubmit ? `<button class="btn ${danger ? "danger" : "pri"}" type="submit">${esc(ok)}</button>` : ""}</div></form>`;
   $(".dlg").style.width = wide ? "min(960px,100%)" : "";
   modalOnSubmit = onSubmit; $("#ov").hidden = false;
-  setTimeout(() => $("#dlg-body input:not([type=hidden]),#dlg-body textarea,#dlg-body select")?.focus(), 30);
+  setTimeout(() => { if (!$("#dlg-body").contains(document.activeElement)) $("#dlg-body input:not([type=hidden]),#dlg-body textarea,#dlg-body select")?.focus(); }, 30);
 }
 const closeModal = () => { $("#ov").hidden = true; modalOnSubmit = null; };
 const confirmBox = (text, ok = "削除する") => new Promise((res) => { modal("確認", `<p>${esc(text)}</p>`, () => { res(true); return true; }, { ok, danger: true }); const prev = closeModal; $("#ov").addEventListener("click", function h(e) { if (e.target.closest('[data-act="close-modal"]') || e.target === $("#ov")) { res(false); $("#ov").removeEventListener("click", h); } }); void prev; });
@@ -684,9 +692,9 @@ function dbList() {
 }
 function bulkCard() {
   const d = ui.db, b = ui.bulk; const n = bulkTargets().length; const scope = d.fillScope || "sel";
-  return `<div class="card" style="margin-bottom:12px"><div class="bd stack"><div class="row between"><div><b>空欄をClaudeで埋める</b><div class="xs muted">空欄の項目だけを Claude が Web 検索で調べ、出典URLのある値だけを入れます。入力済みの値は変えません。1社 1〜3分ほどかかり、あなたの Claude の利用枠を使います。</div></div>
+  return `<div class="card" style="margin-bottom:12px"><div class="bd stack"><div class="row between"><div><b>Claudeでまとめて調べる</b><div class="xs muted">「空欄を埋める」は空欄の項目だけを Web 検索で調べ、出典URLのある値だけを入れます（入力済みの値は変えません）。「戦略分析」は VRIO・SWOT・5フォースを作成します。1社 1〜3分ほどかかり、あなたの Claude の利用枠を使います。</div></div>
    ${b?.running ? `<div class="row"><span class="small">${b.done} / ${b.total}社 ・ ${esc(b.current || "")} を調査中…</span><button class="btn sm" data-act="bulk-stop">${b.stop ? "停止します…" : "停止"}</button></div>`
-   : `<div class="row"><select data-act="fill-scope" aria-label="対象" style="width:auto"><option value="sel"${scope === "sel" ? " selected" : ""}>選択した企業（${d.sel.size}社）</option><option value="tracked"${scope === "tracked" ? " selected" : ""}>お気に入り・選考中の企業</option><option value="list"${scope === "list" ? " selected" : ""}>いま表示中の一覧（先頭50社）</option></select><button class="btn pri sm" data-act="bulk-fill" ${n ? "" : "disabled"}>${n}社の空欄を埋める</button></div>`}</div>
+   : `<div class="row"><select data-act="fill-scope" aria-label="対象" style="width:auto"><option value="sel"${scope === "sel" ? " selected" : ""}>選択した企業（${d.sel.size}社）</option><option value="tracked"${scope === "tracked" ? " selected" : ""}>お気に入り・選考中の企業</option><option value="list"${scope === "list" ? " selected" : ""}>いま表示中の一覧（先頭50社）</option></select><select data-act="bulk-task" aria-label="内容" style="width:auto"><option value="fill">空欄を埋める</option><option value="strategy"${ui.db.task === "strategy" ? " selected" : ""}>戦略分析（VRIO・SWOT・5F）</option></select><button class="btn pri sm" data-act="bulk-fill" ${n ? "" : "disabled"}>${n}社を実行</button></div>`}</div>
    ${b?.log?.length ? `<ul class="list small" style="max-height:180px;overflow:auto">${b.log.map((l) => `<li>${esc(l)}</li>`).join("")}</ul>` : ""}</div></div>`;
 }
 function vCompanies() {
@@ -738,12 +746,12 @@ function companyForm(c = {}, preset = {}) {
 }
 
 /* ───────── views: company detail ───────── */
-const CTABS = [["basic", "基本情報"], ["business", "事業研究"], ["industry", "業界・競合"], ["financial", "財務情報"], ["recruit", "採用情報"], ["work", "待遇・働き方"], ["selection", "選考記録"], ["ai", "AI分析"]];
+const CTABS = [["basic", "基本情報"], ["business", "事業研究"], ["industry", "業界・競合"], ["financial", "財務情報"], ["recruit", "採用情報"], ["work", "待遇・働き方"], ["strategy", "戦略分析"], ["selection", "選考記録"], ["ai", "AI分析"]];
 function vCompany(id) {
   const c = company(id); if (!c) return page("企業が見つかりません", "削除されたか、まだ読み込まれていません。", "", `<a class="btn" href="#companies">企業データベースへ</a>`);
   if (ui.viewed !== id) { ui.viewed = id; setTimeout(() => save("companies", { ...company(id), views: (company(id).views || 0) + 1, lastViewed: nowIso() }), 0); }
   const tab = ui.tab.company || "basic"; const sm = statusMap(); const inCmp = settings().compare.includes(id);
-  const T = { basic: tBasic, business: tBusiness, industry: tIndustry, financial: tFinancial, recruit: tRecruit, work: tWork, selection: tSelection, ai: tAi };
+  const T = { basic: tBasic, business: tBusiness, industry: tIndustry, financial: tFinancial, recruit: tRecruit, work: tWork, strategy: tStrategy, selection: tSelection, ai: tAi };
   return [c.name, `<div class="page"><a class="small" href="#companies">← 企業データベース</a>
    <div class="card" style="margin:10px 0 16px"><div class="bd row between" style="align-items:flex-start"><div class="row" style="flex-wrap:nowrap;align-items:flex-start">${av(c)}<div><h1 style="font-size:clamp(22px,3vw,30px)">${esc(c.name)}</h1><div class="row" style="margin-top:6px">${recBadge(c)}${c.app?.status ? badge(sm[c.app.status]?.label || c.app.status, "b-vi") : ""}${sampleTag(c)}</div><div class="xs muted" style="margin-top:4px">データ元: ${esc(ORIGIN[c.origin] || "手動登録")}${c.lastResearchedAt ? ` ・ AI調査 ${esc(c.lastResearchedAt.slice(0, 10))}` : ""}</div></div></div>
    <div class="row"><button class="btn sm" data-act="fav" data-id="${esc(id)}" aria-pressed="${c.favorite ? "true" : "false"}">${c.favorite ? "★ お気に入り" : "☆ お気に入り"}</button>${c.app?.status ? "" : `<button class="btn sm" data-act="entry" data-id="${esc(id)}">選考管理に追加</button>`}<button class="btn sm" data-act="cmp-toggle" data-id="${esc(id)}">${inCmp ? "比較から外す" : "比較に追加"}</button><button class="btn sm pri" data-act="fill-blanks" data-id="${esc(id)}" ${ui.busy["r-" + id] ? "disabled" : ""} title="空欄の項目だけを Claude が出典付きで調べて入れます">${ui.busy["r-" + id] === "fill" ? "空欄を調査中…（1〜3分）" : `空欄をClaudeで埋める（${missingKeys(c).length}項目）`}</button><button class="btn sm" data-act="edit-company" data-id="${esc(id)}">編集</button><button class="btn sm danger" data-act="del-company" data-id="${esc(id)}">削除</button></div></div></div>
@@ -809,7 +817,19 @@ function tWork(c) {
   return `<div class="grid g2"><div class="card"><div class="hd"><div><h2>待遇</h2><p>${GY()}卒の採用情報と最新の財務情報から表示</p></div></div><div class="bd">${dl([
     ["初任給（月額）", r.salary ? yen(r.salary) : ""], ["年間休日", r.holidays ? `${r.holidays}日` : ""], ["平均年収", fin?.avgSalary ? `${yen(fin.avgSalary)}（${esc(fin.fy)}）` : ""], ["平均年齢", fin?.avgAge ? `${fin.avgAge}歳（${esc(fin.fy)}）` : ""],
     ["勤務地", esc([...(r.locations || []), ...(c.locations || [])].filter((x, i, a) => a.indexOf(x) === i).join("、"))], ["募集職種", esc((r.jobs || []).join("、"))]])}</div></div>
-   <div class="card"><div class="hd"><h2>福利厚生・働き方</h2></div><div class="bd small" style="white-space:pre-wrap">${esc(r.benefits) || '<span class="muted">未確認。採用情報タブで入力するか、AI分析で調べられます。</span>'}</div></div></div>`;
+   <div class="card"><div class="hd"><h2>福利厚生・働き方</h2></div><div class="bd small" style="white-space:pre-wrap">${esc(r.benefits) || '<span class="muted">未確認。採用情報タブで入力するか、AI分析で調べられます。</span>'}</div></div></div>
+   ${openworkCard(c)}`;
+}
+// OpenWork：口コミサイトの内容は転載・自動取得できないため、リンクで開き、本人が確認した数値を手入力して記録する
+const OW_URL = (name) => "https://www.openwork.jp/company_list?src_str=" + encodeURIComponent(String(name).replace(/株式会社|有限会社|合同会社|\s/g, ""));
+const OW_FIELDS = [["score", "総合評価（5点満点）", "number", 'step="0.01" min="0" max="5"'], ["salary", "平均年収（円）", "number", ""], ["overtime", "残業時間（月・時間）", "number", 'step="0.1"'], ["paidLeave", "有休消化率（%）", "number", 'step="0.1"'], ["reviews", "社員クチコミ数", "number", ""], ["url", "企業ページのURL", "url", 'placeholder="https://www.openwork.jp/company.php?m_id=..."'], ["checkedAt", "確認した日", "date", ""]];
+function openworkCard(c) {
+  const o = c.openwork || {};
+  const has = OW_FIELDS.some(([k]) => o[k] != null && o[k] !== "" && k !== "checkedAt" && k !== "url");
+  return `<form class="card" style="margin-top:16px" data-form="openwork" data-id="${esc(c.id)}"><div class="hd"><div><h2>OpenWork（社員クチコミ）</h2><p>口コミサイトの内容は利用規約上、自動取得・転載ができないため、ご自身で開いて確認した数値を記録する欄です。</p></div><a class="btn sm" href="${esc(o.url && safeUrl(o.url) ? o.url : OW_URL(c.name))}" target="_blank" rel="noopener noreferrer">OpenWorkで開く ↗</a></div><div class="bd">
+   ${has ? `<div class="grid g4" style="margin-bottom:14px">${[["総合評価", o.score != null && o.score !== "" ? Number(o.score).toFixed(2) + " / 5" : "—"], ["残業（月）", o.overtime != null && o.overtime !== "" ? o.overtime + "時間" : "—"], ["有休消化率", o.paidLeave != null && o.paidLeave !== "" ? o.paidLeave + "%" : "—"], ["平均年収", o.salary ? yen(o.salary) : "—"]].map(([l, v]) => `<div class="kpi"><div class="l">${l}</div><div class="v num" style="font-size:24px">${esc(v)}</div></div>`).join("")}</div><div class="xs muted" style="margin-bottom:12px">${badge("第三者情報（口コミ）", "b-am")} 本人がOpenWorkで確認して入力 ・ 確認日 ${esc(o.checkedAt || "未記入")}${o.reviews ? ` ・ クチコミ ${esc(o.reviews)}件` : ""}。口コミは回答者の主観で、時期や部署による差があります。</div>` : `<div class="notice" style="margin-bottom:12px">まだ記録はありません。「OpenWorkで開く」で企業ページを確認し、下の欄に入力してください（社名で検索した結果が開きます。同名企業に注意）。</div>`}
+   <div class="fgrid">${OW_FIELDS.map(([k, l, t, x]) => field(l, "ow_" + k, o[k] ?? (k === "checkedAt" ? ymd() : ""), t, x)).join("")}<div class="full">${area("気になった口コミの要点（自分の言葉で）", "ow_memo", o.memo, 2)}</div></div>
+   <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn pri" type="submit">保存</button></div></div></form>`;
 }
 function tSelection(c) {
   const a = c.app || {}; const sm = statusMap();
@@ -843,6 +863,56 @@ function researchItems(c, r) {
    <div class="small" style="margin-top:4px;white-space:pre-wrap">${esc(it.value)}</div><div class="xs muted">${it.source_urls.length ? it.source_urls.map((u) => link(u)).join(" ・ ") : '<span style="color:var(--red)">情報源URLなし</span>'} ・ 取得 ${esc(String(r.at).slice(0, 10))}${it.source_updated_at ? ` ・ 情報の更新日 ${esc(it.source_updated_at)}` : ""}</div></div>
    ${c ? `<div class="row"><button class="btn ghost sm" data-act="ri-verify" data-id="${esc(c.id)}" data-r="${esc(r.id)}" data-i="${i}">${it.verified ? "未確認に戻す" : "出典で確認した"}</button>${applicable(it) && !it.applied ? `<button class="btn sm" data-act="ri-apply" data-id="${esc(c.id)}" data-r="${esc(r.id)}" data-i="${i}">反映</button>` : ""}</div>` : ""}</div></li>`).join("")}</ul>` : `<div class="muted small">取得できた項目はありませんでした。</div>`}`;
 }
+// 戦略分析（VRIO・SWOT・5フォース）。すべて Claude による分析で、根拠とした事実には出典URLを付ける
+const FORCES = [["rivalry", "業界内の競争"], ["new_entrants", "新規参入の脅威"], ["substitutes", "代替品の脅威"], ["supplier_power", "売り手（供給者）の交渉力"], ["buyer_power", "買い手（顧客）の交渉力"]];
+const LEVEL = { "高": 3, "中": 2, "低": 1 };
+const vrioResult = (x) => (!x.v ? ["競争劣位", "b-red"] : !x.r ? ["競争均衡", ""] : !x.i ? ["一時的な競争優位", "b-am"] : !x.o ? ["未活用の競争優位", "b-bl"] : ["持続的な競争優位", "b-em"]);
+const srcLinks = (urls) => (urls || []).filter(safeUrl).map((u) => link(u)).join(" ・ ");
+async function runStrategy(id) {
+  const c = company(id); const gy = GY();
+  const known = JSON.stringify({ 業界: (c.industries || []).map(indName), 事業概要: c.summary || null, 従業員数: c.employees || null, 上場区分: LISTING[c.listing] || null, 所在地: c.address || c.pref || null, 公式サイト: c.website || null, 財務: latestFin(c) || null });
+  const r = await askJson(`あなたは日本の新卒就職活動向けに企業研究を支援するアナリストです。Web検索で事実を確認したうえで、次の企業の VRIO 分析・SWOT 分析・5フォース分析を作成し、JSONで返してください。
+対象企業: ${c.name}${c.cn ? `（法人番号 ${c.cn}）` : ""}
+登録済みの情報（未確認を含む）: ${known}
+厳守事項:
+- 分析は判断材料であり、断定や優劣の決めつけをしない。就活生が面接や企業比較で使える具体性を持たせる。
+- 根拠に使った事実（シェア、売上、製品、提携、規制など）には、実際に参照したページのURLを source_urls に入れる。確認できない事実は書かない。数値をでっち上げない。
+- 同名の別企業と混同しない。情報が乏しい場合は項目数を減らし、summary でその旨を述べる。
+- VRIO は企業の経営資源・能力を3〜5個挙げ、それぞれ V（経済的価値）・R（希少性）・I（模倣困難性）・O（組織）を true/false で判定し、理由を1〜2文で書く。
+- SWOT は各2〜4項目。5フォースは各力を "高" "中" "低" で評価し理由を書く。
+- 日本語。指定の JSON のみを返す。
+返す JSON: {"summary": "全体の要約3〜4文", "vrio": [{"resource": "", "v": true, "r": true, "i": false, "o": true, "reason": "", "source_urls": []}], "swot": {"strengths": [{"text": "", "source_urls": []}], "weaknesses": [], "opportunities": [], "threats": []}, "five_forces": {"rivalry": {"level": "高|中|低", "reason": "", "source_urls": []}, "new_entrants": {}, "substitutes": {}, "supplier_power": {}, "buyer_power": {}}, "warnings": []}`);
+  const urls = (a) => [...new Set((Array.isArray(a) ? a : []).filter(safeUrl))].slice(0, 5);
+  const list = (a) => (Array.isArray(a) ? a : []).filter((x) => x?.text).slice(0, 6).map((x) => ({ text: String(x.text), source_urls: urls(x.source_urls) }));
+  const sw = r?.swot || {}; const ff = r?.five_forces || {};
+  const st = { at: nowIso(), gradYear: gy, summary: String(r?.summary || ""), warnings: (Array.isArray(r?.warnings) ? r.warnings : []).map(String),
+    vrio: (Array.isArray(r?.vrio) ? r.vrio : []).filter((x) => x?.resource).slice(0, 6).map((x) => ({ resource: String(x.resource), v: x.v === true, r: x.r === true, i: x.i === true, o: x.o === true, reason: String(x.reason || ""), source_urls: urls(x.source_urls) })),
+    swot: { strengths: list(sw.strengths), weaknesses: list(sw.weaknesses), opportunities: list(sw.opportunities), threats: list(sw.threats) },
+    five: Object.fromEntries(FORCES.map(([k]) => { const f = ff[k] || {}; return [k, { level: LEVEL[f.level] ? f.level : null, reason: String(f.reason || ""), source_urls: urls(f.source_urls) }]; })) };
+  const cur = company(id);
+  const sources = [...(cur.sources || [])];
+  for (const u of [...st.vrio, ...Object.values(st.swot).flat(), ...Object.values(st.five)].flatMap((x) => x.source_urls)) if (!sources.some((x) => x.url === u)) sources.push({ url: u, type: "third_party", at: nowIso(), note: "戦略分析で参照" });
+  await save("companies", { ...cur, strategy: st, sources });
+  return st;
+}
+async function startStrategy(id) {
+  ui.busy["s-" + id] = true; scheduleRender();
+  try { await runStrategy(id); toast("戦略分析を作成しました（AIによる分析・判断材料）"); }
+  catch (e) { toast("失敗しました: " + e.message); }
+  finally { delete ui.busy["s-" + id]; scheduleRender(); }
+}
+function tStrategy(c) {
+  const st = c.strategy; const busy = ui.busy["s-" + c.id];
+  const head = `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>VRIO・SWOT・5フォース分析</h2><p>Claude が Web 検索で事実を確認しながら作成する分析です。すべて「AIによる分析」で、根拠の事実には出典を付けます。面接準備や企業比較の材料としてご利用ください。</p></div><button class="btn pri sm" data-act="strategy" data-id="${esc(c.id)}" ${busy ? "disabled" : ""}>${busy ? "分析中…（1〜3分）" : st ? "作り直す" : "Claudeで分析する"}</button></div>
+   ${st ? `<div class="bd"><div class="row" style="margin-bottom:8px">${badge("AIによる分析", "b-vi")}${badge("未確認", "b-am")}<span class="xs muted">作成 ${esc(st.at.slice(0, 10))}</span></div>${st.summary ? `<p class="small" style="margin:0">${esc(st.summary)}</p>` : ""}${st.warnings?.length ? `<div class="notice warn small" style="margin-top:8px">${esc(st.warnings.join(" / "))}</div>` : ""}</div>` : ""}</div>`;
+  if (!st) return head + `<div class="card"><div class="empty">まだ分析していません。「Claudeで分析する」を押すと作成します。企業一覧からまとめて作成することもできます。</div></div>`;
+  const yes = (b) => (b ? '<b style="color:var(--em-ink)">○</b>' : '<span class="muted">×</span>');
+  const vrio = `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>VRIO分析</h2><p>V 経済的価値・R 希少性・I 模倣困難性・O 組織</p></div></div><div class="scroll"><table><thead><tr><th>経営資源・能力</th><th>V</th><th>R</th><th>I</th><th>O</th><th>結論</th><th style="min-width:240px">理由</th></tr></thead><tbody>${st.vrio.map((x) => { const [t, cl] = vrioResult(x); return `<tr><td><b>${esc(x.resource)}</b></td><td>${yes(x.v)}</td><td>${yes(x.r)}</td><td>${yes(x.i)}</td><td>${yes(x.o)}</td><td>${badge(t, cl)}</td><td class="small">${esc(x.reason)}<div class="xs">${srcLinks(x.source_urls)}</div></td></tr>`; }).join("") || `<tr><td colspan="7" class="muted">項目がありません</td></tr>`}</tbody></table></div></div>`;
+  const q = (k, l, bg) => `<div style="background:${bg};border-radius:10px;padding:12px 14px"><h3 style="margin-bottom:6px">${l}</h3><ul style="margin:0;padding-left:18px">${st.swot[k].map((x) => `<li class="small" style="margin-bottom:6px">${esc(x.text)}<div class="xs">${srcLinks(x.source_urls)}</div></li>`).join("") || '<li class="small muted">—</li>'}</ul></div>`;
+  const swot = `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>SWOT分析</h2><p>内部環境（強み・弱み）と外部環境（機会・脅威）</p></div></div><div class="bd grid g2">${q("strengths", "S 強み", "var(--em-soft)")}${q("weaknesses", "W 弱み", "var(--pink)")}${q("opportunities", "O 機会", "var(--blue-soft)")}${q("threats", "T 脅威", "var(--amber-soft)")}</div></div>`;
+  const five = `<div class="card"><div class="hd"><div><h2>5フォース分析</h2><p>業界の収益性に影響する5つの力（バーが長いほど力が強い＝収益への圧力が大きい）</p></div></div><div class="bd"><ul class="list">${FORCES.map(([k, l]) => { const f = st.five[k] || {}; const n = LEVEL[f.level] || 0; return `<li><div class="row between"><b class="small">${l}</b>${f.level ? badge(f.level, n === 3 ? "b-red" : n === 2 ? "b-am" : "b-em") : badge("評価なし")}</div><div style="height:8px;background:var(--soft);border-radius:4px;margin:6px 0"><div style="height:8px;border-radius:0 4px 4px 0;background:var(--em);width:${(n / 3) * 100}%"></div></div><div class="small">${esc(f.reason || "")}</div><div class="xs">${srcLinks(f.source_urls)}</div></li>`; }).join("")}</ul></div></div>`;
+  return head + vrio + swot + five;
+}
 function tAi(c) {
   const list = c.research || []; const selR = list.find((r) => r.id === ui.ai.rsel) || list[0];
   const busy = ui.busy["r-" + c.id];
@@ -868,6 +938,9 @@ function vCompare() {
     ["年間休日", (c) => { const r = recOf(c); return r?.holidays ? `${r.holidays}日<div class="xs muted">${gy}卒</div>` : "未確認"; }],
     ["平均年収", (c) => { const f = latestFin(c); return f?.avgSalary ? `${yen(f.avgSalary)}<div class="xs muted">${esc(f.fy)}${f.source ? " ・ " + link(f.source, "出典") : ""}</div>` : "未確認"; }],
     ["売上高", (c) => { const f = latestFin(c); return f?.revenue ? `${yen(f.revenue)}<div class="xs muted">${esc(f.fy)}${f.source ? " ・ " + link(f.source, "出典") : ""}</div>` : "未確認"; }],
+    ["OpenWork 総合評価", (c) => (c.openwork?.score != null && c.openwork?.score !== "" ? `${Number(c.openwork.score).toFixed(2)}<div class="xs muted">本人確認 ${esc(c.openwork.checkedAt || "")}</div>` : "未記録")],
+    ["残業（OpenWork）", (c) => (c.openwork?.overtime != null && c.openwork?.overtime !== "" ? `${c.openwork.overtime}時間/月` : "未記録")],
+    ["持続的な競争優位（VRIO）", (c) => (c.strategy ? esc(c.strategy.vrio.filter((x) => x.v && x.r && x.i && x.o).map((x) => x.resource).join("、") || "該当なし") : "未分析")],
     ["選考状況", (c) => (c.app?.status ? esc(statusMap()[c.app.status]?.label || "") : "—")],
   ];
   const cands = companies().filter((c) => !ids.includes(c.id) && (c.favorite || c.app?.status)).slice(0, 30);
@@ -1191,15 +1264,19 @@ async function startFill(id) {
   finally { delete ui.busy["r-" + id]; scheduleRender(); }
 }
 async function runBulkFill(ids) {
+  const task = ui.db.task || "fill";
   const b = ui.bulk = { running: true, stop: false, total: ids.length, done: 0, filled: 0, log: [] }; render();
   for (const id of ids) {
     if (b.stop) break; const c = company(id); if (!c) { b.done++; continue; }
     b.current = c.name; render();
-    try { const r = await fillBlanks(id); b.filled += r.filled; b.log.unshift(`${c.name}: ${r.blank ? `${r.filled} / ${r.blank}項目を埋めました` : "空欄なし"}`); }
+    try {
+      if (task === "strategy") { await runStrategy(id); b.filled++; b.log.unshift(`${c.name}: 戦略分析を作成`); }
+      else { const r = await fillBlanks(id); b.filled += r.filled; b.log.unshift(`${c.name}: ${r.blank ? `${r.filled} / ${r.blank}項目を埋めました` : "空欄なし"}`); }
+    }
     catch (e) { b.log.unshift(`${c.name}: 失敗（${e.message}）`); if (/上限|許可|できません/.test(e.message)) { b.done++; break; } }
     b.done++; b.log = b.log.slice(0, 30);
   }
-  b.running = false; b.current = ""; b.log.unshift(`完了: ${b.done}社を処理し、合計 ${b.filled}項目を埋めました`); render();
+  b.running = false; b.current = ""; b.log.unshift(task === "strategy" ? `完了: ${b.filled}社の戦略分析を作成しました` : `完了: ${b.done}社を処理し、合計 ${b.filled}項目を埋めました`); render();
 }
 function bulkTargets() {
   const d = ui.db; const scope = d.fillScope || "sel";
@@ -1249,6 +1326,7 @@ const ACT = {
   "sev-del": async (d) => { const c = company(d.id); await save("companies", { ...c, app: { ...c.app, events: c.app.events.filter((e) => e.id !== d.e) } }); const l = [...S.events.values()].find((x) => x.selEventId === d.e); if (l) await remove("events", l.id); closeModal(); },
   research: (d) => startResearch(d.id, d.k),
   "fill-blanks": (d) => startFill(d.id),
+  strategy: (d) => startStrategy(d.id),
   "bulk-fill": () => { const ids = bulkTargets(); if (!ids.length) return toast("対象の企業がありません"); runBulkFill(ids); },
   "bulk-stop": () => { if (ui.bulk) ui.bulk.stop = true; render(); },
   "ri-verify": (d) => updateResearchItem(d.id, d.r, Number(d.i), (it) => { it.verified = !it.verified; }),
@@ -1330,6 +1408,7 @@ const CHANGE = {
   "set-gy": async (d, e) => { await saveSettings({ gradYear: Number(e.target.value) }); toast("卒業年度を変更しました"); },
   "imp-listed": (d, e) => { ui.imp.listedOnly = e.target.checked; if (ui.imp.text) loadImport(); else render(); },
   "db-sel-page": (d, e) => { const d2 = ui.db; const list = dbList(); const p = Math.min(d2.page, Math.max(0, Math.ceil(list.length / 50) - 1)); for (const c of list.slice(p * 50, p * 50 + 50)) e.target.checked ? d2.sel.add(c.id) : d2.sel.delete(c.id); render(); },
+  "bulk-task": (d, e) => { ui.db.task = e.target.value; render(); },
   "fill-scope": (d, e) => { ui.db.fillScope = e.target.value; render(); },
   "fill-min": (d, e) => { ui.fill.min = Number(e.target.value); render(); },
   "fill-per": (d, e) => { ui.fill.per = Number(e.target.value); render(); },
@@ -1361,6 +1440,12 @@ const FORMS = {
     if (!v.status) { const { app, ...rest } = c; void app; await save("companies", rest); toast("選考管理から外しました"); return; }
     const changed = c.app?.status !== v.status;
     await save("companies", { ...c, app: { ...(c.app || {}), status: v.status, priority: v.priority ? Number(v.priority) : null, entry: v.entry || null, es: v.es || null, next: v.next, nextDate: v.nextDate || null, url: safeUrl(v.url), contact: v.contact, reflection: v.reflection, changedAt: changed ? nowIso() : c.app?.changedAt } }); toast("保存しました");
+  },
+  openwork: async (v, form) => {
+    const c = company(form.dataset.id); const num = (x) => (x === "" || x == null ? null : Number(x));
+    const o = { score: num(v.ow_score), salary: toInt(v.ow_salary), overtime: num(v.ow_overtime), paidLeave: num(v.ow_paidLeave), reviews: toInt(v.ow_reviews), url: safeUrl(v.ow_url), checkedAt: v.ow_checkedAt || null, memo: v.ow_memo || "" };
+    if (o.score != null && (o.score < 0 || o.score > 5)) return toast("総合評価は0〜5で入力してください");
+    document.activeElement?.blur(); await save("companies", { ...c, openwork: o }); toast("OpenWorkの記録を保存しました");
   },
   "quick-task": async (v, form) => { if (!v.title?.trim()) return; form.reset(); document.activeElement?.blur(); await save("tasks", { title: v.title.trim(), due: ymd(), priority: "medium", done: false }); requestAnimationFrame(() => requestAnimationFrame(() => $("#qt")?.focus())); },
   "ai-discover": async (v) => {
