@@ -24,7 +24,7 @@ const split = (v) => String(v ?? "").split(/[、,，\n]/).map((s) => s.trim()).f
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u || "")) ? String(u) : null);
 const host = (u) => { try { return new URL(u).hostname.replace(/^www\./, ""); } catch { return u; } };
 const hash32 = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
-const nameKey = (n) => String(n || "").replace(/（/g, "(").replace(/）/g, ")").replace(/株式会社|有限会社|合同会社|合資会社|合名会社|\(株\)|\(有\)|㈱|㈲|\s|　/g, "").toLowerCase();
+const nameKey = (n) => String(n || "").normalize("NFKC").replace(/（/g, "(").replace(/）/g, ")").replace(/株式会社|有限会社|合同会社|合資会社|合名会社|\(株\)|\(有\)|㈱|㈲|\s|　/g, "").toLowerCase();
 const link = (u, label) => { const s = safeUrl(u); return s ? `<a href="${esc(s)}" target="_blank" rel="noopener noreferrer">${esc(label || host(s))}</a>` : esc(label || u || ""); };
 
 /* ───────── constants ───────── */
@@ -169,6 +169,8 @@ function save(col, obj) {
   return writeDoc(col, o.id, o).then(() => o);
 }
 function remove(col, id) { S[col].delete(id); scheduleRender(); return writeDoc(col, id, null); }
+const favInds = () => (settings().favInd || []).filter((id) => IMAP[id]);
+const favBtn = (id, sm = true) => { const on = favInds().includes(id); return `<button class="btn ${sm ? "sm" : ""} ${on ? "fav-on" : ""}" data-act="fav-ind" data-id="${esc(id)}" aria-pressed="${on}" title="${on ? "お気に入りから外す" : "お気に入りに登録（サイドバーからすぐ開けます）"}">${on ? "★ お気に入り" : "☆ お気に入り"}</button>`; };
 const saveSettings = (patch) => save("meta", { ...settings(), ...patch, id: "settings" });
 async function bulkSave(col, list, onProgress) {
   let done = 0; const now = nowIso();
@@ -451,8 +453,10 @@ function render() {
   if (route === render.lastRoute && a && $("#view").contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.type !== "checkbox" && a.type !== "file") { deferred = true; return; }
   deferred = false;
   const base = route.startsWith("company-") ? "companies" : route.startsWith("industry-") ? "industries" : route;
-  $("#snav").innerHTML = NAV.map(([k, l]) => `<a class="nav${base === k ? " on" : ""}" href="#${k}">${icon(k)}${l}</a>`).join("");
-  $("#mnav").innerHTML = [...NAV, ["settings", "設定"]].map(([k, l]) => `<a class="${base === k ? "on" : ""}" href="#${k}">${l}</a>`).join("");
+  const favs = S.ready ? favInds() : [];
+  $("#snav").innerHTML = NAV.map(([k, l]) => `<a class="nav${base === k ? " on" : ""}" href="#${k}">${icon(k)}${l}</a>`).join("")
+    + (favs.length ? `<div class="navh">★ お気に入り業界</div>` + favs.map((id) => `<a class="nav sub${route === "industry-" + id ? " on" : ""}" href="#industry-${esc(id)}">${esc(indName(id))}</a>`).join("") : "");
+  $("#mnav").innerHTML = [...NAV.slice(0, 3), ...favs.map((id) => ["industry-" + id, "★" + indName(id)]), ...NAV.slice(3), ["settings", "設定"]].map(([k, l]) => `<a class="${base === k || route === k ? "on" : ""}" href="#${esc(k)}">${esc(l)}</a>`).join("");
   $$('[data-nav="settings"]').forEach((e) => e.classList.toggle("on", base === "settings"));
   $("#gy-label").textContent = `${GY()}年卒 就職活動`;
   if (!S.ready) { $("#view").innerHTML = `<div class="loading">データを読み込んでいます…</div>`; return; }
@@ -543,7 +547,7 @@ function vDashboard() {
   const onboarding = !st.total ? `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>はじめに</h2><p>まだ企業が登録されていません。架空の統計や企業を本物のように表示しないため、最初は空の状態から始まります。</p></div></div><div class="bd grid g3">
     <a class="btn pri" href="#explore">企業を探して登録する</a><a class="btn" href="#settings">公開データを一括取込（EDINET）</a><button class="btn" data-act="seed">サンプル（架空）で試す</button></div></div>` : "";
   const ev = (e) => `<li class="row between"><div><b class="small">${esc(e.title)}</b><div class="xs muted">${CALTYPE[e.type]?.[0] || ""} ・ ${dateJa(e.start)} ${timeOf(e.start)}</div></div>${badge(relDays(e.start), "b-bl")}</li>`;
-  return page("ダッシュボード", `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日(${WD[today.getDay()]}) ・ ${GY()}年卒の就職活動`, "", `${onboarding}
+  return page("ダッシュボード", `${today.getFullYear()}年${today.getMonth() + 1}月${today.getDate()}日(${WD[today.getDay()]}) ・ ${GY()}年卒の就職活動`, "", `${onboarding}${favInds().length ? `<div class="card" style="margin-bottom:16px"><div class="bd row"><b class="small">★ お気に入り業界</b>${favInds().map((id) => `<a class="btn sm" href="#industry-${esc(id)}">${esc(indName(id))}</a>`).join("")}</div></div>` : ""}
   <div class="grid g4" style="margin-bottom:16px">
     <div class="kpi em"><div class="l">管理中の企業</div><div class="v num">${st.total}</div></div>
     <div class="kpi"><div class="l">エントリー済み</div><div class="v num">${st.entered}</div></div>
@@ -634,7 +638,7 @@ function exploreAi() {
     <div class="row between"><label class="ck"><input type="checkbox" name="web" checked>Web検索で実在企業の候補も挙げる（出典付き）</label><button class="btn pri" type="submit" ${ui.busy.discover ? "disabled" : ""}>${ui.busy.discover ? "Claudeが探しています…" : "Claudeに探してもらう"}</button></div>
     <div class="xs muted">Claude は知名度の高い企業に偏らないよう指示されています。候補の採用状況は判断せず「採用情報未確認」で登録します。</div></div></form>
    ${r ? `<div class="notice em" style="margin-bottom:12px"><b>Claudeの解釈:</b> ${esc(r.interpretation || "")}${r.industry ? `（業界: ${esc(indName(r.industry))}）` : ""}</div>
-   ${(r.companies || []).length ? `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Web検索で見つかった候補（未確認）</h2><p>出典を確認してから登録してください</p></div></div><div class="bd"><ul class="list">${r.companies.map((d, i) => { const ex = findCompany(d.name, d.cn); return `<li class="row between" style="align-items:flex-start"><div style="flex:1"><b>${esc(d.name)}</b> <span class="xs muted">${esc(d.pref || "")} ${esc(indName(d.industry))}</span><div class="small">${esc(d.summary || "")}</div><div class="xs muted">理由（AI分析）: ${esc(d.reason || "")}</div><div class="xs">${(d.urls || []).map((u) => link(u)).join(" ・ ")}</div></div>${ex ? `<a class="btn sm" href="#company-${esc(ex.id)}">登録済み</a>` : `<button class="btn sm pri" data-act="ai-add" data-i="${i}">登録</button>`}</li>`; }).join("")}</ul></div></div>` : ""}
+   ${(r.companies || []).length ? `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>Web検索で見つかった候補（未確認）</h2><p>出典を確認してから登録してください</p></div></div><div class="bd"><ul class="list">${r.companies.map((d, i) => { const ex = findCompany(d.name, d.cn); return `<li class="row between" style="align-items:flex-start"><div style="flex:1">${ex ? `<a href="#company-${esc(ex.id)}"><b>${esc(d.name)}</b></a>` : `<button class="linkbtn" data-act="peek-cand" data-i="${i}"><b>${esc(d.name)}</b></button>`} <span class="xs muted">${esc(d.pref || "")} ${esc(indName(d.industry))}</span><div class="small">${esc(d.summary || "")}</div><div class="xs muted">理由（AI分析）: ${esc(d.reason || "")}</div><div class="xs">${(d.urls || []).map((u) => link(u)).join(" ・ ")}</div></div>${ex ? `<a class="btn sm" href="#company-${esc(ex.id)}">登録済み</a>` : `<button class="btn sm pri" data-act="ai-add" data-i="${i}">登録</button>`}</li>`; }).join("")}</ul></div></div>` : ""}
    <h2 style="margin-bottom:10px">登録済みデータからの該当企業</h2>${results(search(r.filters || {}), "explore")}` : ""}`;
 }
 function exploreRelated() {
@@ -645,7 +649,7 @@ function exploreRelated() {
     const inds = c.industries || [];
     const same = companies().filter((x) => x.id !== c.id && (x.industries || []).some((i) => inds.includes(i))).slice(0, 9);
     const relInd = [...new Set(inds.flatMap((i) => IMAP[i]?.related || IMAP[topOf(i)]?.related || []))];
-    body = `<div class="grid g2" style="margin-bottom:16px"><div class="card"><div class="hd"><div><h2>関連企業</h2><p>AI調査や手入力で登録した関係（未確認のものを含む）</p></div></div><div class="bd">${(c.relations || []).length ? `<ul class="list">${c.relations.map((r) => { const m = findCompany(r.name); return `<li class="row between"><span>${m ? `<a href="#company-${esc(m.id)}">${esc(r.name)}</a>` : esc(r.name)} ${badge(REL[r.type])} ${r.verified ? badge("確認済み", "b-em") : badge("未確認", "b-am")}</span>${m ? "" : `<button class="btn sm" data-act="rel-add" data-name="${esc(r.name)}">登録</button>`}</li>`; }).join("")}</ul>` : `<div class="empty">まだありません。企業詳細の「AI分析」で調査すると関連企業が見つかります。</div>`}</div></div>
+    body = `<div class="grid g2" style="margin-bottom:16px"><div class="card"><div class="hd"><div><h2>関連企業</h2><p>AI調査や手入力で登録した関係（未確認のものを含む）</p></div></div><div class="bd">${(c.relations || []).length ? `<ul class="list">${c.relations.map((r) => { const m = findCompany(r.name); return `<li class="row between"><span>${m ? `<a href="#company-${esc(m.id)}">${esc(r.name)}</a>` : `<button class="linkbtn" data-act="peek-rel" data-id="${esc(c.id)}" data-r="${esc(r.id)}">${esc(r.name)}</button>`} ${badge(REL[r.type])} ${r.verified ? badge("確認済み", "b-em") : badge("未確認", "b-am")}</span>${m ? "" : `<button class="btn sm" data-act="rel-add" data-name="${esc(r.name)}">登録</button>`}</li>`; }).join("")}</ul>` : `<div class="empty">まだありません。企業詳細の「AI分析」で調査すると関連企業が見つかります。</div>`}</div></div>
     <div class="card"><div class="hd"><h2>関連する業界</h2></div><div class="bd row">${relInd.map((i) => `<a class="btn sm" href="#industry-${esc(i)}">${esc(indName(i))}</a>`).join("") || `<span class="muted small">業界が未設定です</span>`}</div></div></div>
     <h2 style="margin-bottom:10px">同じ業界の企業</h2>${same.length ? `<div class="grid g3">${same.map((x) => companyCard(x, [`${indName((x.industries || []).find((i) => inds.includes(i)))} が共通`])).join("")}</div>` : `<div class="card"><div class="empty">同じ業界の企業はまだ登録されていません</div></div>`}`;
   }
@@ -656,8 +660,10 @@ function exploreRelated() {
 function vIndustries() {
   const mode = ui.tab.ind || "list";
   const counts = {}; for (const c of companies()) for (const i of new Set((c.industries || []).map(topOf))) counts[i] = (counts[i] || 0) + 1;
-  const list = `<div class="grid g3">${TOPS.map((t) => `<div class="card"><div class="hd"><div><h2><a href="#industry-${t.id}" style="color:inherit">${esc(t.name)}</a></h2><p>登録企業 ${counts[t.id] || 0}社</p></div></div><div class="bd"><p class="small" style="margin:0 0 10px">${esc(t.overview)}</p><div class="row">${childrenOf(t.id).map((c) => `<a class="bd- b-em" style="text-decoration:none" href="#industry-${c.id}">${esc(c.name)}</a>`).join("")}</div></div></div>`).join("")}</div>`;
-  return page("業界研究", "業界の全体像と、業界どうしのつながりを確認できます。解説は一般的な内容（出典なし）で、市場規模などの数値は Claude の出典付きリサーチで取得したものだけを表示します。", `<div class="seg"><button class="${mode === "list" ? "on" : ""}" data-act="ind-mode" data-m="list">一覧</button><button class="${mode === "map" ? "on" : ""}" data-act="ind-mode" data-m="map">関係図</button></div>`, mode === "list" ? list : industryMap(counts));
+  const list = `<div class="grid g3">${TOPS.map((t) => `<div class="card"><div class="hd"><div><h2><a href="#industry-${t.id}" style="color:inherit">${esc(t.name)}</a></h2><p>登録企業 ${counts[t.id] || 0}社</p></div>${favBtn(t.id)}</div><div class="bd"><p class="small" style="margin:0 0 10px">${esc(t.overview)}</p><div class="row">${childrenOf(t.id).map((c) => `<a class="bd- b-em" style="text-decoration:none" href="#industry-${c.id}">${esc(c.name)}</a>`).join("")}</div></div></div>`).join("")}</div>`;
+  const fv = favInds();
+  const favStrip = `<div class="card" style="margin-bottom:16px"><div class="hd"><div><h2>★ お気に入り業界</h2><p>${fv.length ? "押すとその業界のページへ移動します。サイドバーからも開けます。" : "業界ページの「☆ お気に入り」を押すと、こことサイドバーに表示され、すぐ開けます。"}</p></div></div>${fv.length ? `<div class="bd row">${fv.map((id) => `<a class="btn sm" href="#industry-${esc(id)}">★ ${esc(indName(id))}</a>`).join("")}</div>` : ""}</div>`;
+  return page("業界研究", "業界の全体像と、業界どうしのつながりを確認できます。解説は一般的な内容（出典なし）で、市場規模などの数値は Claude の出典付きリサーチで取得したものだけを表示します。", `<div class="seg"><button class="${mode === "list" ? "on" : ""}" data-act="ind-mode" data-m="list">一覧</button><button class="${mode === "map" ? "on" : ""}" data-act="ind-mode" data-m="map">関係図</button></div>`, favStrip + (mode === "list" ? list : industryMap(counts)));
 }
 function industryMap(counts) {
   const W = 900, H = 620, cx = W / 2, cy = H / 2, R = 240;
@@ -675,7 +681,7 @@ function vIndustry(id) {
   const trends = ind.trends || parent?.trends || [], ch = ind.challenges || parent?.challenges || [];
   const r = S.indres.get(id);
   const hits = search({ industry: id, sort: "balanced" });
-  return page(ind.name, `${parent ? `<a href="#industry-${parent.id}">${esc(parent.name)}</a> › ` : ""}${esc(ind.overview)}`, `<button class="btn pri" data-act="ind-ai" data-id="${esc(id)}" ${ui.busy.ind ? "disabled" : ""}>${ui.busy.ind ? "Claudeが調査中…" : "Claudeで市場をリサーチ"}</button>`, `
+  return page(ind.name, `${parent ? `<a href="#industry-${parent.id}">${esc(parent.name)}</a> › ` : ""}${esc(ind.overview)}`, `${favBtn(id, false)}<button class="btn pri" data-act="ind-ai" data-id="${esc(id)}" ${ui.busy.ind ? "disabled" : ""}>${ui.busy.ind ? "Claudeが調査中…" : "Claudeで市場をリサーチ"}</button>`, `
   <div class="hero"><div class="card"><div class="hd"><div><h2>業界概要・ビジネスモデル</h2><p>一般的な解説（出典なし・参考情報）</p></div></div><div class="bd small"><p style="margin-top:0">${esc(ind.businessModel)}</p><h3>今後の成長性</h3><p>${esc(ind.growth)}</p><div class="grid g2"><div><h3>トレンド</h3><ul>${trends.map((t) => `<li>${esc(t)}</li>`).join("") || "<li>—</li>"}</ul></div><div><h3>課題</h3><ul>${ch.map((t) => `<li>${esc(t)}</li>`).join("") || "<li>—</li>"}</ul></div></div></div></div>
   <div class="stack"><div class="card"><div class="hd"><h2>主な職種</h2></div><div class="bd row">${(ind.jobs || []).map((j) => badge(j)).join("")}</div></div>
   <div class="card"><div class="hd"><h2>関連業界</h2></div><div class="bd row">${(ind.related || []).map((x) => `<a class="btn sm" href="#industry-${esc(x)}">${esc(indName(x))}</a>`).join("")}</div></div>
@@ -712,6 +718,18 @@ function vCompanies() {
   ${slice.map((c) => `<tr><td data-l="選択"><input type="checkbox" data-act="db-sel" data-id="${esc(c.id)}" ${d.sel.has(c.id) ? "checked" : ""} aria-label="${esc(c.name)}を選択" style="width:18px;height:18px"></td><td><a href="#company-${esc(c.id)}"><b>${esc(c.name)}</b></a> ${c.favorite ? "★" : ""} ${sampleTag(c)}</td><td>${esc((c.industries || []).map(indName).join("・") || c.industryLabel || "")}</td><td>${esc(c.pref || "")}</td><td>${SIZE_S[c.size || sizeOf(c.employees)]}</td><td>${recBadge(c)}</td><td>${c.app?.status ? esc(statusMap()[c.app.status]?.label || c.app.status) : ""}</td></tr>`).join("")}
   </tbody></table></div>
   <div class="row" style="justify-content:center;margin-top:14px">${p > 0 ? `<button class="btn" data-act="page" data-key="db" data-d="-1">前へ</button>` : ""}<span class="small muted">${p + 1} / ${Math.max(1, Math.ceil(list.length / per))}</span>${(p + 1) * per < list.length ? `<button class="btn" data-act="page" data-key="db" data-d="1">次へ</button>` : ""}</div>` : `<div class="card"><div class="empty">${companies().length ? "条件に合う企業はありません" : "まだ企業がありません。「企業を追加」または「一括取込」から始めましょう。"}</div></div>`}`);
+}
+// 未登録の企業名を押したときのプレビュー（わかっている情報と出典・検索リンク。登録してから企業ページで詳しく見られる）
+function peekCompany(d) {
+  const ex = findCompany(d.name, d.cn); if (ex) { location.hash = "company-" + ex.id; return; }
+  const urls = (d.urls || []).filter(safeUrl);
+  modal(d.name, `<div class="stack small">${badge("未登録", "b-am")} ${d.verified ? badge("確認済み", "b-em") : badge("未確認", "b-am")}
+   ${d.industry ? `<div><b>業界</b>: ${esc(indName(d.industry))}</div>` : ""}${d.pref ? `<div><b>所在地</b>: ${esc(d.pref)}</div>` : ""}${d.rel ? `<div><b>関係</b>: ${esc(d.rel)}</div>` : ""}
+   ${d.summary ? `<div><b>概要</b>: ${esc(d.summary)}</div>` : ""}${d.reason ? `<div class="muted"><b>理由（AI分析）</b>: ${esc(d.reason)}</div>` : ""}${d.note ? `<div class="muted">${esc(d.note)}</div>` : ""}
+   ${urls.length ? `<div><b>出典</b>: ${urls.map((u) => link(u)).join(" ・ ")}</div>` : `<div class="muted">出典はまだありません。</div>`}
+   <div class="row"><a class="btn sm" href="https://www.google.com/search?q=${encodeURIComponent(d.name)}" target="_blank" rel="noopener noreferrer">Webで検索 ↗</a><a class="btn sm" href="${esc(OW_URL(d.name))}" target="_blank" rel="noopener noreferrer">OpenWorkで検索 ↗</a></div>
+   <div class="notice xs">この企業はまだあなたの企業データベースに入っていません。「登録して開く」で登録すると企業ページが開き、空欄は Claude が出典付きで自動補完します（設定でオフにできます）。</div></div>`,
+   () => { closeModal(); setTimeout(() => companyForm({}, { name: d.name, cn: d.cn || "", website: safeUrl(d.website) || "", pref: d.pref || "", industries: d.industry && IMAP[d.industry] ? [d.industry] : [], summary: d.summary || "" }), 30); return true; }, { ok: "登録して開く" });
 }
 function findCompany(name, cn) { const k = nameKey(name); return companies().find((c) => (cn && c.cn === cn) || (!c.cn || !cn ? nameKey(c.name) === k : false)); }
 function companyForm(c = {}, preset = {}) {
@@ -782,7 +800,7 @@ function tIndustry(c) {
   const same = companies().filter((x) => x.id !== c.id && (x.industries || []).some((i) => inds.includes(i))).slice(0, 8);
   return `<div class="grid g2"><div class="stack"><div class="card"><div class="hd"><h2>所属業界</h2></div><div class="bd">${inds.length ? inds.map((i) => `<div style="margin-bottom:10px"><a href="#industry-${esc(i)}"><b>${esc(indName(i))}</b></a><div class="small muted">${esc(IMAP[i]?.overview || "")}</div></div>`).join("") : `<div class="muted small">業界が未設定です。編集から設定できます。</div>`}</div></div>
   <div class="card"><div class="hd"><h2>同じ業界の登録企業</h2></div><div class="bd">${same.length ? `<ul class="list">${same.map((x) => `<li class="row between"><a href="#company-${esc(x.id)}">${esc(x.name)}</a>${recBadge(x)}</li>`).join("")}</ul>` : `<div class="muted small">まだありません</div>`}</div></div></div>
-  <div class="card"><div class="hd"><div><h2>競合・関連企業</h2><p>未確認のものは出典で確認してください</p></div><button class="btn sm" data-act="rel-new" data-id="${esc(c.id)}">追加</button></div><div class="bd">${(c.relations || []).length ? `<ul class="list">${c.relations.map((r) => { const m = findCompany(r.name); return `<li class="row between" style="align-items:flex-start"><div>${m ? `<a href="#company-${esc(m.id)}">${esc(r.name)}</a>` : `<b>${esc(r.name)}</b>`} ${badge(REL[r.type])} ${r.verified ? badge("確認済み", "b-em") : badge("未確認", "b-am")}${r.note ? `<div class="xs muted">${esc(r.note)}</div>` : ""}${r.url ? `<div class="xs">${link(r.url)}</div>` : ""}</div><div class="row"><button class="btn ghost sm" data-act="rel-verify" data-id="${esc(c.id)}" data-r="${esc(r.id)}">${r.verified ? "未確認に戻す" : "確認した"}</button><button class="btn ghost sm" data-act="rel-del" data-id="${esc(c.id)}" data-r="${esc(r.id)}" aria-label="削除">✕</button></div></li>`; }).join("")}</ul>` : `<div class="empty">まだありません</div>`}</div></div></div>`;
+  <div class="card"><div class="hd"><div><h2>競合・関連企業</h2><p>未確認のものは出典で確認してください</p></div><button class="btn sm" data-act="rel-new" data-id="${esc(c.id)}">追加</button></div><div class="bd">${(c.relations || []).length ? `<ul class="list">${c.relations.map((r) => { const m = findCompany(r.name); return `<li class="row between" style="align-items:flex-start"><div>${m ? `<a href="#company-${esc(m.id)}">${esc(r.name)}</a>` : `<button class="linkbtn" data-act="peek-rel" data-id="${esc(c.id)}" data-r="${esc(r.id)}"><b>${esc(r.name)}</b></button>`} ${badge(REL[r.type])} ${r.verified ? badge("確認済み", "b-em") : badge("未確認", "b-am")}${r.note ? `<div class="xs muted">${esc(r.note)}</div>` : ""}${r.url ? `<div class="xs">${link(r.url)}</div>` : ""}</div><div class="row"><button class="btn ghost sm" data-act="rel-verify" data-id="${esc(c.id)}" data-r="${esc(r.id)}">${r.verified ? "未確認に戻す" : "確認した"}</button><button class="btn ghost sm" data-act="rel-del" data-id="${esc(c.id)}" data-r="${esc(r.id)}" aria-label="削除">✕</button></div></li>`; }).join("")}</ul>` : `<div class="empty">まだありません</div>`}</div></div></div>`;
 }
 function tFinancial(c) {
   const fin = [...(c.financials || [])].sort((a, b) => String(a.fy).localeCompare(String(b.fy)));
@@ -1332,6 +1350,9 @@ const ACT = {
   "rel-new": (d) => modal("関連企業を追加", `<div class="fgrid">${field("企業名 *", "name", "", "text", "required")}${sel("関係", "type", REL, "competitor")}${field("出典URL", "url", "", "url")}<div class="full">${field("メモ", "note")}</div></div>`, async (v) => { const c = company(d.id); await save("companies", { ...c, relations: [...(c.relations || []), { id: uid(), name: v.name.trim(), type: v.type, url: safeUrl(v.url), note: v.note, verified: Boolean(safeUrl(v.url)) }] }); }),
   "rel-verify": async (d) => { const c = company(d.id); await save("companies", { ...c, relations: c.relations.map((r) => (r.id === d.r ? { ...r, verified: !r.verified } : r)) }); },
   "rel-del": async (d) => { const c = company(d.id); await save("companies", { ...c, relations: c.relations.filter((r) => r.id !== d.r) }); },
+  "peek-cand": (d) => peekCompany(ui.ai.discover.companies[Number(d.i)]),
+  "peek-rel": (d) => { const r = (company(d.id)?.relations || []).find((x) => x.id === d.r); if (r) peekCompany({ name: r.name, rel: REL[r.type], note: r.note, urls: r.url ? [r.url] : [], verified: r.verified }); },
+  "fav-ind": async (d) => { const f = favInds(); const on = f.includes(d.id); await saveSettings({ favInd: on ? f.filter((x) => x !== d.id) : [...f, d.id] }); toast(on ? `「${indName(d.id)}」をお気に入りから外しました` : `「${indName(d.id)}」をお気に入りに登録しました。サイドバーからすぐ開けます`); },
   "rel-add": (d) => companyForm({}, { name: d.name }),
   "fin-new": (d) => finForm(company(d.id)),
   "fin-edit": (d) => finForm(company(d.id), company(d.id).financials.find((f) => f.id === d.f)),
@@ -1495,6 +1516,14 @@ ${web ? "知名度・広告露出の大きい企業に偏らず、中堅・中�
     finally { ui.busy.chat = false; render(); setTimeout(() => { const m = $("#msgs"); if (m) m.scrollTop = m.scrollHeight; }, 0); }
   },
 };
+// サンドボックス内でもアプリ内リンク（#〜）が確実に画面遷移するように、ハッシュを直接切り替える
+document.addEventListener("click", (e) => {
+  const a = e.target.closest('a[href^="#"]'); if (!a || a.dataset.act || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  const h = a.getAttribute("href").slice(1); if (!h) return; e.preventDefault();
+  if (!$("#ov").hidden) closeModal();
+  if (location.hash.slice(1) === h) render(); else location.hash = h;
+  scrollTo(0, 0);
+});
 document.addEventListener("click", (e) => {
   const el = e.target.closest("[data-act]"); if (!el) return;
   if (el.tagName === "SELECT" || (el.tagName === "INPUT" && el.type !== "button")) return;
