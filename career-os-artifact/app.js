@@ -750,10 +750,11 @@ const CTABS = [["basic", "基本情報"], ["business", "事業研究"], ["indust
 function vCompany(id) {
   const c = company(id); if (!c) return page("企業が見つかりません", "削除されたか、まだ読み込まれていません。", "", `<a class="btn" href="#companies">企業データベースへ</a>`);
   if (ui.viewed !== id) { ui.viewed = id; setTimeout(() => save("companies", { ...company(id), views: (company(id).views || 0) + 1, lastViewed: nowIso() }), 0); }
+  maybeAutoFill(id);
   const tab = ui.tab.company || "basic"; const sm = statusMap(); const inCmp = settings().compare.includes(id);
   const T = { basic: tBasic, business: tBusiness, industry: tIndustry, financial: tFinancial, recruit: tRecruit, work: tWork, strategy: tStrategy, selection: tSelection, ai: tAi };
   return [c.name, `<div class="page"><a class="small" href="#companies">← 企業データベース</a>
-   <div class="card" style="margin:10px 0 16px"><div class="bd row between" style="align-items:flex-start"><div class="row" style="flex-wrap:nowrap;align-items:flex-start">${av(c)}<div><h1 style="font-size:clamp(22px,3vw,30px)">${esc(c.name)}</h1><div class="row" style="margin-top:6px">${recBadge(c)}${c.app?.status ? badge(sm[c.app.status]?.label || c.app.status, "b-vi") : ""}${sampleTag(c)}</div><div class="xs muted" style="margin-top:4px">データ元: ${esc(ORIGIN[c.origin] || "手動登録")}${c.lastResearchedAt ? ` ・ AI調査 ${esc(c.lastResearchedAt.slice(0, 10))}` : ""}</div></div></div>
+   <div class="card" style="margin:10px 0 16px"><div class="bd row between" style="align-items:flex-start"><div class="row" style="flex-wrap:nowrap;align-items:flex-start">${av(c)}<div><h1 style="font-size:clamp(22px,3vw,30px)">${esc(c.name)}</h1><div class="row" style="margin-top:6px">${recBadge(c)}${c.app?.status ? badge(sm[c.app.status]?.label || c.app.status, "b-vi") : ""}${sampleTag(c)}</div>${ui.busy["r-" + id] === "fill" ? `<div class="notice em xs" style="margin-top:6px">空欄の項目を Claude が出典付きで調べています。終わると自動で入ります（1〜3分）。</div>` : ""}<div class="xs muted" style="margin-top:4px">データ元: ${esc(ORIGIN[c.origin] || "手動登録")}${c.autoFillAt ? ` ・ 自動補完 ${esc(c.autoFillAt.slice(0, 10))}` : ""}${c.lastResearchedAt ? ` ・ AI調査 ${esc(c.lastResearchedAt.slice(0, 10))}` : ""}</div></div></div>
    <div class="row"><button class="btn sm" data-act="fav" data-id="${esc(id)}" aria-pressed="${c.favorite ? "true" : "false"}">${c.favorite ? "★ お気に入り" : "☆ お気に入り"}</button>${c.app?.status ? "" : `<button class="btn sm" data-act="entry" data-id="${esc(id)}">選考管理に追加</button>`}<button class="btn sm" data-act="cmp-toggle" data-id="${esc(id)}">${inCmp ? "比較から外す" : "比較に追加"}</button><button class="btn sm pri" data-act="fill-blanks" data-id="${esc(id)}" ${ui.busy["r-" + id] ? "disabled" : ""} title="空欄の項目だけを Claude が出典付きで調べて入れます">${ui.busy["r-" + id] === "fill" ? "空欄を調査中…（1〜3分）" : `空欄をClaudeで埋める（${missingKeys(c).length}項目）`}</button><button class="btn sm" data-act="edit-company" data-id="${esc(id)}">編集</button><button class="btn sm danger" data-act="del-company" data-id="${esc(id)}">削除</button></div></div></div>
    <div class="tabs" role="tablist">${CTABS.map(([k, l]) => `<button role="tab" aria-selected="${tab === k}" class="${tab === k ? "on" : ""}" data-act="ctab" data-t="${k}">${l}</button>`).join("")}</div>
    ${T[tab](c)}</div>`];
@@ -1076,7 +1077,7 @@ function vSettings() {
   return page("設定・データ管理", "保存先の確認、データの取り込み・バックアップ、選考ステータスの編集ができます。", "", `
   <div class="grid g2" style="margin-bottom:16px">
    <div class="card"><div class="hd"><h2>保存先</h2></div><div class="bd small">${S.mode === "cloud" ? `<p style="margin-top:0">${badge("Claude に保存", "b-em")} このアーティファクトのあなた専用の保存領域に保存しています。他の閲覧者からは見えません。claude.ai にログインすれば、どの端末でも同じデータを使えます。</p>` : `<div class="notice warn">このブラウザ内にだけ保存しています（Claude の保存領域を使えない表示環境です）。ブラウザのデータ削除で消える可能性があるため、定期的にバックアップしてください。</div>`}</div></div>
-   <div class="card"><div class="hd"><h2>基本設定</h2></div><div class="bd fgrid">${sel("卒業年度", "gy", Object.fromEntries([2027, 2028, 2029, 2030, 2031].map((y) => [y, `${String(y).slice(2)}卒（${y}年卒業）`])), s.gradYear, 'data-act="set-gy"')}<div class="xs muted">採用情報・ダッシュボード・Claudeへの依頼はこの年度を基準にします。</div></div></div>
+   <div class="card"><div class="hd"><h2>基本設定</h2></div><div class="bd fgrid">${sel("卒業年度", "gy", Object.fromEntries([2027, 2028, 2029, 2030, 2031].map((y) => [y, `${String(y).slice(2)}卒（${y}年卒業）`])), s.gradYear, 'data-act="set-gy"')}<div class="xs muted">採用情報・ダッシュボード・Claudeへの依頼はこの年度を基準にします。</div><div class="full"><label class="ck"><input type="checkbox" data-act="set-auto" ${s.autoFill === false ? "" : "checked"}>企業ページを開いたら、空欄を Claude で自動的に埋める</label><div class="xs muted">出典のある値だけを空欄に入れ、入力済みの値は変えません。同じ企業は${AUTO_DAYS}日に1回まで・同時に1社ずつ実行し、あなたの Claude の利用枠を使います。</div></div></div></div>
   </div>
   <div class="card" style="margin-bottom:16px" id="import-card"><div class="hd"><div><h2>企業データの一括取込</h2><p>ご自身で入手した公開データファイルを取り込みます（スクレイピングは行いません）</p></div></div><div class="bd stack">
    <div class="seg"><button class="${(imp.kind || "edinet") === "edinet" ? "on" : ""}" data-act="imp-kind" data-k="edinet">EDINETコードリスト（金融庁）</button><button class="${imp.kind === "generic" ? "on" : ""}" data-act="imp-kind" data-k="generic">汎用CSV</button></div>
@@ -1254,14 +1255,29 @@ async function fillBlanks(id) {
   if (filled) await save("companies", c);
   return { filled, found: r.items.length, blank: keys.length, rid: r.id };
 }
-async function startFill(id) {
-  ui.busy["r-" + id] = "fill"; scheduleRender();
+// 企業ページを開いたときの自動補完（同じ企業は14日に1回まで・同時に1社だけ・上限に達したらこのセッションでは止める）
+const AUTO_DAYS = 14;
+function maybeAutoFill(id) {
+  if (settings().autoFill === false || ui.autoOff || ui.autoRunning) return;
+  ui.autoTried ||= new Set(); if (ui.autoTried.has(id)) return;
+  const c = company(id); if (!c || ui.busy["r-" + id]) return;
+  if (c.autoFillAt && Date.now() - Date.parse(c.autoFillAt) < AUTO_DAYS * 864e5) return;
+  if (!missingKeys(c).length) return;
+  ui.autoTried.add(id);
+  setTimeout(async () => { if (!(await getSample())) return; if (location.hash.slice(1) === "company-" + id) startFill(id, true); }, 600);
+}
+async function startFill(id, auto = false) {
+  ui.busy["r-" + id] = "fill"; if (auto) ui.autoRunning = true; scheduleRender();
   try {
     const res = await fillBlanks(id);
-    if (!res.blank) toast("空欄の項目はありません");
+    if (auto) { const c = company(id); if (c) await save("companies", { ...c, autoFillAt: nowIso() }); }
+    if (!res.blank) { if (!auto) toast("空欄の項目はありません"); }
     else { ui.ai.rsel = res.rid; toast(`空欄 ${res.blank}項目のうち ${res.filled}項目を出典付きで埋めました${res.found > res.filled ? `（出典のない・形式の合わない ${res.found - res.filled}件はAI分析タブに未確認で保存）` : ""}`); }
-  } catch (e) { toast("失敗しました: " + e.message); }
-  finally { delete ui.busy["r-" + id]; scheduleRender(); }
+  } catch (e) {
+    toast((auto ? "空欄の自動補完に失敗しました: " : "失敗しました: ") + e.message);
+    if (auto && /上限|許可|できません/.test(e.message)) ui.autoOff = true;
+  }
+  finally { delete ui.busy["r-" + id]; if (auto) ui.autoRunning = false; scheduleRender(); }
 }
 async function runBulkFill(ids) {
   const task = ui.db.task || "fill";
@@ -1408,6 +1424,7 @@ const CHANGE = {
   "set-gy": async (d, e) => { await saveSettings({ gradYear: Number(e.target.value) }); toast("卒業年度を変更しました"); },
   "imp-listed": (d, e) => { ui.imp.listedOnly = e.target.checked; if (ui.imp.text) loadImport(); else render(); },
   "db-sel-page": (d, e) => { const d2 = ui.db; const list = dbList(); const p = Math.min(d2.page, Math.max(0, Math.ceil(list.length / 50) - 1)); for (const c of list.slice(p * 50, p * 50 + 50)) e.target.checked ? d2.sel.add(c.id) : d2.sel.delete(c.id); render(); },
+  "set-auto": async (d, e) => { await saveSettings({ autoFill: e.target.checked }); toast(e.target.checked ? "自動補完をオンにしました" : "自動補完をオフにしました"); },
   "bulk-task": (d, e) => { ui.db.task = e.target.value; render(); },
   "fill-scope": (d, e) => { ui.db.fillScope = e.target.value; render(); },
   "fill-min": (d, e) => { ui.fill.min = Number(e.target.value); render(); },
